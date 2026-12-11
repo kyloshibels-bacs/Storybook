@@ -1,0 +1,4539 @@
+﻿TOTAL FILES: 19
+ - AuthService.cs
+ - ChartHelper.cs
+ - FileManager.cs
+ - InputHelper.cs
+ - Interfaces.cs
+ - ParentPortal.cs
+ - Portal.cs
+ - Program.cs
+ - QuizSession.cs
+ - ReportExporter.cs
+ - SchoolClass.cs
+ - ScoreRecord.cs
+ - Story.cs
+ - StorybookSpellingApp01.csproj
+ - StudentPortal.cs
+ - TeacherPortal.cs
+ - Ui.cs
+ - User.cs
+ - VocabularyWord.cs
+
+===== FILE: AuthService.cs =====
+
+using Spectre.Console;
+using Spectre.Console.Rendering;
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace StorybookSpellingApp
+{
+    /// <summary>
+    /// Handles login and account creation (Teacher, Parent and Student accounts).
+    /// Every screen is a rounded "login card" in a teal and yellow theme.
+    /// You type directly inside the highlighted field on the card.
+    /// </summary>
+    internal static class AuthService
+    {
+        private const int MaxAttempts = 3;
+        private const int FieldWidth = 34;   // width of the input pill (text part)
+        private const int MaxInput = 40;     // most characters a field accepts
+        private const string BackToken = "\u001B";
+
+        // Theme colors: change these two lines to re-theme every screen.
+        private const string Primary = "teal";
+        private const string Accent = "yellow";
+
+        // ==========================================
+        // CARD DRAWING + INLINE TYPING
+        // ==========================================
+        private sealed class FormField
+        {
+            public readonly string Label;
+            public readonly bool Secret;
+            public readonly string Hint;
+            public string Value = "";
+
+            public FormField(string label, bool secret = false, string hint = null)
+            {
+                Label = label;
+                Secret = secret;
+                Hint = hint;
+            }
+        }
+
+        private sealed class Form
+        {
+            private readonly string _title;
+            private readonly string _subtitle;
+            private readonly string _button;
+            public readonly FormField[] Fields;
+
+            public Form(string title, string subtitle, string button, params FormField[] fields)
+            {
+                _title = title;
+                _subtitle = subtitle;
+                _button = button;
+                Fields = fields;
+            }
+
+            /// <summary>
+            /// Highlights this field on the card and lets the user type inside it.
+            /// Enter accepts, Backspace deletes. Returns the typed text.
+            /// </summary>
+            public string Ask(int index, string message = null)
+            {
+                var typed = new StringBuilder();
+                bool escaped = false;                 // NEW
+                Fields[index].Value = "";
+
+                AnsiConsole.Clear();
+                AnsiConsole.Live(Build(index, message)).AutoClear(false).Start(ctx =>
+                {
+                    while (true)
+                    {
+                        ctx.UpdateTarget(Build(index, message));
+                        ctx.Refresh();
+
+                        ConsoleKeyInfo key = Console.ReadKey(true);
+
+                        if (key.Key == ConsoleKey.Escape)          // NEW
+                        {
+                            escaped = true;
+                            break;
+                        }
+                        else if (key.Key == ConsoleKey.Enter)      // was "if", now "else if"
+                        {
+                            if (typed.Length > 0) break;      // empty field: keep waiting
+                        }
+                        else if (key.Key == ConsoleKey.Backspace)
+                        {
+                            if (typed.Length > 0) typed.Length--;
+                        }
+                        else if (!char.IsControl(key.KeyChar) && typed.Length < MaxInput)
+                        {
+                            typed.Append(key.KeyChar);
+                        }
+
+                        Fields[index].Value = typed.ToString();
+                    }
+                });
+
+                if (escaped) return BackToken;            // NEW
+
+                string answer = typed.ToString();
+                return Fields[index].Secret ? answer : answer.Trim();
+            }
+
+            private IRenderable Build(int active, string message)
+            {
+                var all = new List<IRenderable>();
+
+                // title box on top of the card
+                string head = $"[bold {Accent}]{Markup.Escape(_title)}[/]";
+                if (!string.IsNullOrEmpty(_subtitle))
+                    head += $"\n[grey]{Markup.Escape(_subtitle)}[/]";
+                all.Add(Align.Center(
+                    new Panel(Align.Center(new Markup(head)))
+                        .Border(BoxBorder.Rounded)
+                        .BorderStyle(Style.Parse(Primary))
+                        .Padding(3, 0)));
+
+                // the card: input pills + a button
+                var rows = new List<IRenderable>();
+                for (int i = 0; i < Fields.Length; i++)
+                {
+                    rows.Add(new Markup(Pill(Fields[i], i == active)));
+                    rows.Add(new Markup(" "));
+                }
+
+                string button = CenterText(_button, FieldWidth + 2);
+                rows.Add(new Markup($"[bold white on {Primary}]{Markup.Escape(button)}[/]"));
+
+                all.Add(Align.Center(
+                    new Panel(new Rows(rows))
+                        .Border(BoxBorder.Rounded)
+                        .BorderStyle(Style.Parse(Primary))
+                        .Padding(2, 1)));
+
+                // under the card: an error if there is one, otherwise a hint for this field
+                if (message != null)
+                    all.Add(Align.Center(new Markup(message)));
+                else if (Fields[active].Hint != null)
+                    all.Add(Align.Center(new Markup($"[grey]{Markup.Escape(Fields[active].Hint)}[/]")));
+
+                all.Add(Align.Center(new Markup("[grey]Enter to continue   |   Esc to go back[/]")));
+
+                return new Rows(all);
+            }
+
+            /// <summary>One input pill. The active one is yellow and shows a cursor.</summary>
+            private static string Pill(FormField f, bool active)
+            {
+                bool empty = f.Value.Length == 0;
+                string shown = f.Secret ? new string('•', f.Value.Length) : f.Value;
+
+                if (active)
+                {
+                    if (empty)
+                    {
+                        // cursor first, then the field name in grey as a placeholder
+                        return $"[black on {Accent}] ▌[/]" +
+                               $"[grey37 on {Accent}]{Markup.Escape(Fit(f.Label, FieldWidth - 1))} [/]";
+                    }
+                    return $"[black on {Accent}] {Markup.Escape(Fit(shown + "▌", FieldWidth))} [/]";
+                }
+
+                return empty
+                    ? $"[grey50 on grey85] {Markup.Escape(Fit(f.Label, FieldWidth))} [/]"
+                    : $"[black on grey85] {Markup.Escape(Fit(shown, FieldWidth))} [/]";
+            }
+        }
+
+        /// <summary>Pads to the width, or keeps the last characters when the text is too long.</summary>
+        private static string Fit(string text, int width)
+        {
+            return text.Length > width ? text.Substring(text.Length - width) : text.PadRight(width);
+        }
+
+        private static string CenterText(string text, int width)
+        {
+            if (text.Length >= width) return text;
+            int left = (width - text.Length) / 2;
+            return new string(' ', left) + text + new string(' ', width - text.Length - left);
+        }
+
+        // ==========================================
+        // LOGIN
+        // ==========================================
+        /// <summary>Returns the logged-in user, or null if login failed or was cancelled.</summary>
+        public static User Login()
+        {
+            List<User> users = FileManager.LoadUsers();
+            string message = null;
+
+            for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+            {
+                var form = new Form("USER LOGIN", "Student / Parent / Teacher", "LOGIN",
+                    new FormField("Username"),
+                    new FormField("Password", true));
+
+
+                string username = form.Ask(0, message);
+                if (username == BackToken)
+                {
+                    AnsiConsole.Clear();
+                    return null;
+                }
+                form.Fields[0].Value = username;
+
+                string password = form.Ask(1, message);
+                if (password == BackToken)
+                {
+                    // Esc on the password: return to the username without using up an attempt
+                    message = null;
+                    attempt--;
+                    continue;
+                }
+                User user = users.Find(u => u.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
+                if (user != null && user.CheckPassword(password))
+                {
+                    AnsiConsole.Clear();
+                    return user;
+                }
+
+                int left = MaxAttempts - attempt;
+                message = $"[{Accent}]Invalid username or password! Attempts left: {left}[/]";
+            }
+
+            AnsiConsole.Clear();
+            Ui.Error("Invalid username or password!\nToo many failed attempts.");
+            InputHelper.Pause("Press Enter to return...");
+            AnsiConsole.Clear();
+            return null;
+        }
+
+        // ==========================================
+        // PASSWORD CONFIRMATION (used before deleting an account)
+        // ==========================================
+        /// <summary>
+        /// Asks the logged-in user to type their password again.
+        /// Returns true only if it is correct. Esc or 3 wrong tries returns false.
+        /// </summary>
+        public static bool ConfirmPassword(User user, string title, string subtitle)
+        {
+            string message = null;
+
+            for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+            {
+                var form = new Form(title, subtitle, "CONFIRM",
+                    new FormField("Password", true));
+
+                string password = form.Ask(0, message);
+                if (password == BackToken)
+                {
+                    AnsiConsole.Clear();
+                    return false;
+                }
+
+                if (user.CheckPassword(password))
+                {
+                    AnsiConsole.Clear();
+                    return true;
+                }
+
+                message = $"[{Accent}]Wrong password! Attempts left: {MaxAttempts - attempt}[/]";
+            }
+
+            AnsiConsole.Clear();
+            return false;
+        }
+
+        // ==========================================
+        // REGISTRATION
+        // ==========================================
+        /// <summary>Registers a new teacher who handles one grade level (1-3).</summary>
+        public static bool CreateTeacherAccount()
+        {
+            List<User> users = FileManager.LoadUsers();
+
+            var form = new Form("CREATE TEACHER ACCOUNT", "Teacher registration", "REGISTER",
+                new FormField("Username", hint: "3-25 letters or numbers"),
+                new FormField("Grade level (1-3)", hint: "The grade you teach: 1, 2 or 3"),
+                new FormField("Password", true, "At least 4 characters"),
+                new FormField("Confirm password", true));
+
+            if (!AskUsername(form, 0, users)) return Cancelled();
+            string username = form.Fields[0].Value;
+
+            int grade = AskGrade(form, 1, "Which grade do you teach?");
+            if (grade < 0) return Cancelled();
+
+            // CreateTeacherAccount
+            string password = AskPassword(form, 2, 3);
+            if (password == null) return Cancelled();
+
+            Teacher teacher = new Teacher(username, User.HashPassword(password), grade);
+            if (FileManager.SaveUser(teacher))
+            {
+                ShowSuccess($"Teacher '{username}' (Grade {grade}) registered successfully!");
+                return true;
+            }
+
+            AnsiConsole.Clear();
+            InputHelper.Pause();
+            return false;
+        }
+
+        /// <summary>Registers a parent together with the first child (a student account).</summary>
+        public static bool RegisterParentAndChild()
+        {
+            List<User> users = FileManager.LoadUsers();
+
+            var parentForm = new Form("PARENT & STUDENT REGISTRATION", "Step 1 of 2 - Parent account", "NEXT",
+                new FormField("Parent username", hint: "3-25 letters or numbers"),
+                new FormField("Parent password", true, "At least 4 characters"),
+                new FormField("Confirm password", true));
+
+            if (!AskUsername(parentForm, 0, users)) return Cancelled();
+            string parentUsername = parentForm.Fields[0].Value;
+
+            string parentPassword = AskPassword(parentForm, 1, 2);
+            if (parentPassword == null) return Cancelled();
+
+            Student child = AskChild(users, parentUsername, parentUsername, "Step 2 of 2 - Your child's account");
+            if (child == null) return Cancelled();
+
+            Parent parent = new Parent(parentUsername, User.HashPassword(parentPassword));
+
+            bool parentSaved = FileManager.SaveUser(parent);
+            bool childSaved = parentSaved && FileManager.SaveUser(child);
+
+            if (parentSaved && childSaved)
+            {
+                ShowSuccess(
+                    $"Success! Parent '{parentUsername}' and Child '{child.Username}' (Grade {child.GradeLevel}) are registered and linked!");
+                return true;
+            }
+
+            AnsiConsole.Clear();
+            Ui.Error("Error saving accounts to file.");
+            InputHelper.Pause();
+            return false;
+        }
+
+        /// <summary>A logged-in parent adds another child (student account) to their family.</summary>
+        public static bool AddChild(Parent parent)
+        {
+            List<User> users = FileManager.LoadUsers();
+
+            Student child = AskChild(users, parent.Username, parent.Username, "Add another child to your family");
+            if (child == null) return Cancelled();
+
+            if (FileManager.SaveUser(child))
+            {
+                ShowSuccess(
+                    $"Child '{child.Username}' (Grade {child.GradeLevel}) added to your family!",
+                    "Your child's teacher can add them to the class. Your child can log in with this username and password.");
+                return true;
+            }
+
+            AnsiConsole.Clear();
+            Ui.Error("Error saving the account to file.");
+            InputHelper.Pause();
+            return false;
+        }
+
+        // ==========================================
+        // SHARED PROMPTS
+        // ==========================================
+        private static bool Cancelled()
+        {
+            AnsiConsole.Clear();
+            return false;
+        }
+
+        private static void ShowSuccess(string line1, string line2 = null)
+        {
+            AnsiConsole.Clear();
+
+            string text = $"[bold {Accent}]{Markup.Escape(line1)}[/]";
+            if (line2 != null) text += $"\n[grey]{Markup.Escape(line2)}[/]";
+
+            AnsiConsole.Write(Align.Center(
+                new Panel(new Markup(text))
+                    .Header($"[bold {Accent}] Success [/]")
+                    .HeaderAlignment(Justify.Center)
+                    .Border(BoxBorder.Rounded)
+                    .BorderStyle(Style.Parse(Primary))
+                    .Padding(2, 1)));
+
+            InputHelper.Pause();
+            AnsiConsole.Clear();
+        }
+
+        /// <summary>Asks for a valid, unused username. Returns false if the user typed 'B'.</summary>
+        private static bool AskUsername(Form form, int index, List<User> users, string alsoTaken = null)
+        {
+            string message = null;
+            while (true)
+            {
+                string username = form.Ask(index, message);
+                // AskUsername
+                if (username == BackToken) return false;
+
+                if (!InputHelper.IsValidUsername(username))
+                {
+                    message = $"[{Accent}]Invalid username. Use 3-25 letters or numbers only.[/]";
+                    continue;
+                }
+
+                bool taken = users.Exists(u => u.Username.Equals(username, StringComparison.OrdinalIgnoreCase)) ||
+                             (alsoTaken != null && username.Equals(alsoTaken, StringComparison.OrdinalIgnoreCase));
+                if (taken)
+                {
+                    message = $"[{Accent}]That username is already taken.[/]";
+                    continue;
+                }
+
+                form.Fields[index].Value = username;
+                return true;
+            }
+        }
+
+        /// <summary>Asks for a password and its confirmation. Returns the password.</summary>
+        private static string AskPassword(Form form, int passwordIndex, int confirmIndex)
+        {
+            string message = null;
+            while (true)
+            {
+                string password = form.Ask(passwordIndex, message);
+                if (password == BackToken) return null;          // Esc on password: cancel
+
+                if (password.Length < 4)
+                {
+                    message = $"[{Accent}]Password is too short (at least 4 characters).[/]";
+                    continue;
+                }
+                form.Fields[passwordIndex].Value = password;
+
+                string confirm = form.Ask(confirmIndex);
+                if (confirm == BackToken)                         // Esc on confirm: retype the password
+                {
+                    form.Fields[passwordIndex].Value = "";
+                    message = null;
+                    continue;
+                }
+                if (confirm != password)
+                {
+                    // ...unchanged...
+                    form.Fields[passwordIndex].Value = "";
+                    form.Fields[confirmIndex].Value = "";
+                    message = $"[{Accent}]Passwords do not match. Please try again.[/]";
+                    continue;
+                }
+
+                form.Fields[confirmIndex].Value = confirm;
+                return password;
+            }
+        }
+
+        /// <summary>Shows a Grade 1/2/3 picker. Returns 1, 2 or 3, or -1 if the user pressed Esc.</summary>
+        private static int AskGrade(Form form, int index, string question)
+        {
+            AnsiConsole.Clear();
+            int pick = MenuBox.Show("Grade level",
+                new[] { "Grade 1", "Grade 2", "Grade 3" }, null,
+                "Choose a grade", question, allowEscape: true);
+            AnsiConsole.Clear();
+
+            if (pick < 0) return -1;
+
+            int grade = pick + 1;
+            form.Fields[index].Value = grade.ToString();   // so the later form screens show it
+            return grade;
+        }
+
+        /// <summary>Asks for a child's username, grade and password. Returns null if the user goes back.</summary>
+        private static Student AskChild(List<User> users, string parentUsername, string alsoTaken, string subtitle)
+        {
+            var form = new Form("CHILD'S ACCOUNT", subtitle, "REGISTER",
+                new FormField("Child's username", hint: "3-25 letters or numbers"),
+                new FormField("Grade level"),
+                new FormField("Password", true, "At least 4 characters"),
+                new FormField("Confirm password", true));
+
+            if (!AskUsername(form, 0, users, alsoTaken)) return null;
+            string username = form.Fields[0].Value;
+
+            int grade = AskGrade(form, 1, "Which grade is your child in?");
+            if (grade < 0) return null;
+
+            string password = AskPassword(form, 2, 3);
+            if (password == null) return null;
+            return new Student(username, User.HashPassword(password), grade, "Unassigned", parentUsername);
+        }
+    }
+}
+
+===== FILE: ChartHelper.cs =====
+
+using Spectre.Console;
+using System.Collections.Generic;
+using System;
+using System.Linq;
+
+namespace StorybookSpellingApp
+{
+    internal static class ChartHelper
+    {
+        // Bar colors: change these three lines to re-color every graph.
+        private const string High = "green";    // 80% and above
+        private const string Mid = "deepskyblue1";  // 50-79%
+        private const string Low = "red";       // below 50%
+
+        private static string BandColor(double percent)
+        {
+            return percent >= 80 ? High : percent >= 50 ? Mid : Low;
+        }
+
+        private static void WriteLegend()
+        {
+            AnsiConsole.MarkupLine($"[{High}]■[/] 80%+   [{Mid}]■[/] 50-79%   [{Low}]■[/] below 50%");
+        }
+
+        /// <summary>Progress chart with a summary line and a colored bar per quiz.</summary>
+        public static void ShowProgressChart(string title, IList<(string label, double percent)> items)
+        {
+            if (items.Count == 0) return;
+
+            double latest = items[items.Count - 1].percent;
+            double best = items.Max(i => i.percent);
+            double average = items.Average(i => i.percent);
+
+            AnsiConsole.Write(
+            new Panel(new Markup(
+                $"Latest: [bold]{latest:0}%[/]   Best: [bold]{best:0}%[/]   Average: [bold]{average:0}%[/]"))
+                .Border(BoxBorder.Rounded)
+                .BorderStyle(Style.Parse(Ui.Primary))
+                .Padding(2, 0));
+
+            var chart = new BarChart()
+                .Width(60)
+                .Label($"[bold springgreen1]{title}[/]")
+                .CenterLabel()
+                .WithMaxValue(100);
+
+            foreach (var item in items)
+            {
+                double p = Math.Round(item.percent, 0);
+                chart.AddItem(item.label, p, Style.Parse(BandColor(p)).Foreground);
+            }
+
+            AnsiConsole.Write(chart);
+            WriteLegend();
+            AnsiConsole.WriteLine();
+        }
+
+        /// <summary>One stacked bar showing the share of each tier, with counts in the legend.</summary>
+        public static void ShowTierBreakdown(string title, int easy, int medium, int difficult)
+        {
+            AnsiConsole.Write(new Rule($"[bold magenta]{title}[/]").RuleStyle(Style.Parse(Ui.Primary)).LeftJustified());
+            AnsiConsole.Write(
+            new BreakdownChart()
+            .Width(60)
+            .ShowTagValues()
+            .AddItem("Easy", easy, Style.Parse(High).Foreground)
+            .AddItem("Medium", medium, Style.Parse(Mid).Foreground)
+            .AddItem("Difficult", difficult, Style.Parse(Low).Foreground));
+            AnsiConsole.WriteLine();
+        }
+
+        /// <summary>Class comparison chart with aligned columns: name, bar, percent, status tag.</summary>
+        public static void ShowClassChart(string title, IList<(string label, double percent)> items)
+        {
+            if (items.Count == 0) return;
+
+            const int BarWidth = 40;
+
+            double average = items.Average(i => i.percent);
+            var top = items.OrderByDescending(i => i.percent).First();
+            int needHelp = items.Count(i => i.percent < 50);
+
+            AnsiConsole.Write(
+                new Panel(new Markup(
+                    $"Class average: [bold]{average:0}%[/]   Top: [bold]{InputHelper.Esc(top.label)} ({top.percent:0}%)[/]   Need help: [bold yellow]{needHelp}[/]"))
+                    .Border(BoxBorder.Rounded)
+                    .BorderStyle(Style.Parse(Ui.Primary))
+                    .Padding(2, 0));
+
+            AnsiConsole.Write(new Rule($"[bold deepskyblue1]{title}[/]").RuleStyle(Style.Parse(Ui.Primary)));
+
+            var grid = new Grid();
+            grid.AddColumn(new GridColumn().NoWrap().PadRight(2));
+            grid.AddColumn(new GridColumn().NoWrap());
+            grid.AddColumn(new GridColumn().NoWrap().PadLeft(1));
+            grid.AddColumn(new GridColumn().NoWrap().PadLeft(1));
+
+            foreach (var item in items.OrderByDescending(i => i.percent))
+            {
+                double p = Math.Round(item.percent, 0);
+                string color = BandColor(p);
+                string tag = p >= 80 ? $"[{High}]great[/]" : p < 50 ? $"[{Low}]needs help[/]" : "";
+
+                int filled = (int)Math.Round(p / 100.0 * BarWidth);
+                string bar = $"[{color}]{new string('█', filled)}[/][grey]{new string('░', BarWidth - filled)}[/]";
+
+                grid.AddRow(InputHelper.Esc(item.label), bar, $"[bold]{p:0}%[/]", tag);
+            }
+
+            AnsiConsole.Write(grid);
+            AnsiConsole.WriteLine();
+            WriteLegend();
+            AnsiConsole.WriteLine();
+        }
+        /// <summary>Family chart for the parent portal. A null percent means the child has no quizzes yet.</summary>
+        public static void ShowFamilyChart(string title, IList<(string label, double? percent)> items)
+        {
+            if (items.Count == 0) return;
+
+            const int BarWidth = 40;
+
+            var scored = items.Where(i => i.percent.HasValue).ToList();
+            string summary = scored.Count == 0
+                ? "No quizzes taken yet"
+                : $"Family average: [bold]{scored.Average(i => i.percent.Value):0}%[/]   " +
+                  $"Children: [bold]{items.Count}[/]   " +
+                  $"Need practice: [bold yellow]{scored.Count(i => i.percent.Value < 50)}[/]";
+
+            AnsiConsole.Write(new Panel(new Markup(summary)).Border(BoxBorder.Rounded).BorderStyle(Style.Parse(Ui.Primary)).Padding(2, 0));
+            AnsiConsole.Write(new Rule($"[bold yellow]{title}[/]").RuleStyle(Style.Parse(Ui.Primary)));
+
+            var grid = new Grid();
+            grid.AddColumn(new GridColumn().NoWrap().PadRight(2));
+            grid.AddColumn(new GridColumn().NoWrap());
+            grid.AddColumn(new GridColumn().NoWrap().PadLeft(1));
+            grid.AddColumn(new GridColumn().NoWrap().PadLeft(1));
+
+            foreach (var item in items.OrderByDescending(i => i.percent ?? -1))
+            {
+                if (!item.percent.HasValue)
+                {
+                    grid.AddRow(
+                        InputHelper.Esc(item.label),
+                        $"[grey]{new string('░', BarWidth)}[/]",
+                        "[grey]-[/]",
+                        "[grey]no quizzes yet[/]");
+                    continue;
+                }
+
+                double p = Math.Round(item.percent.Value, 0);
+                string color = BandColor(p);
+                string tag = p >= 80 ? $"[{High}]great[/]" : p < 50 ? $"[{Low}]needs practice[/]" : "";
+                int filled = (int)Math.Round(p / 100.0 * BarWidth);
+                string bar = $"[{color}]{new string('█', filled)}[/][grey]{new string('░', BarWidth - filled)}[/]";
+
+                grid.AddRow(InputHelper.Esc(item.label), bar, $"[bold]{p:0}%[/]", tag);
+            }
+
+            AnsiConsole.Write(grid);
+            AnsiConsole.WriteLine();
+            WriteLegend();
+            AnsiConsole.WriteLine();
+        }
+    }
+}
+
+===== FILE: FileManager.cs =====
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace StorybookSpellingApp
+{
+    /// <summary>
+    /// All reading and writing of data files (encapsulation).
+    /// The files are stored next to the .exe, wherever the program is launched from.
+    /// </summary>
+    internal static class FileManager
+    {
+        private static readonly string UserFile = Path.Combine(AppContext.BaseDirectory, "Users.txt");
+        private static readonly string VocabFile = Path.Combine(AppContext.BaseDirectory, "Vocabulary.txt");
+        private static readonly string ScoreFile = Path.Combine(AppContext.BaseDirectory, "Scores.txt");
+        private static readonly string StoryFile = Path.Combine(AppContext.BaseDirectory, "Stories.txt");
+        private static readonly string ClassFile = Path.Combine(AppContext.BaseDirectory, "Classes.txt");
+
+
+        private static bool IsIoError(Exception ex)
+        {
+            return ex is IOException || ex is UnauthorizedAccessException;
+        }
+
+        // ---------- small safe helpers ----------
+        private static string[] ReadLinesSafe(string path)
+        {
+            try
+            {
+                return File.Exists(path) ? File.ReadAllLines(path) : new string[0];
+            }
+            catch (Exception ex) when (IsIoError(ex))
+            {
+                InputHelper.ShowError($"Could not read {Path.GetFileName(path)}: {ex.Message}");
+                return new string[0];
+            }
+        }
+
+        private static bool WriteLinesSafe(string path, IEnumerable<string> lines)
+        {
+            try
+            {
+                File.WriteAllLines(path, lines);
+                return true;
+            }
+            catch (Exception ex) when (IsIoError(ex))
+            {
+                InputHelper.ShowError($"Could not save {Path.GetFileName(path)}: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool AppendLineSafe(string path, string line)
+        {
+            try
+            {
+                File.AppendAllText(path, line + Environment.NewLine);
+                return true;
+            }
+            catch (Exception ex) when (IsIoError(ex))
+            {
+                InputHelper.ShowError($"Could not save to {Path.GetFileName(path)}: {ex.Message}");
+                return false;
+            }
+        }
+
+        // ---------- setup ----------
+        public static void InitializeFiles()
+        {
+            try
+            {
+                if (!File.Exists(UserFile)) File.WriteAllText(UserFile, "");
+                if (!File.Exists(ScoreFile)) File.WriteAllText(ScoreFile, "");
+                if (!File.Exists(VocabFile)) File.WriteAllLines(VocabFile, DefaultWords());
+                if (!File.Exists(StoryFile)) File.WriteAllText(StoryFile, "");
+                if (!File.Exists(ClassFile)) File.WriteAllText(ClassFile, "");
+            }
+            catch (Exception ex) when (IsIoError(ex))
+            {
+                InputHelper.ShowError("Could not create data files: " + ex.Message);
+            }
+        }
+
+        /// <summary>Starter words so a brand-new install can already run a quiz.</summary>
+        private static string[] DefaultWords()
+        {
+            VocabularyWord[] words =
+            {
+                new VocabularyWord("CAT", "A small furry pet that says meow.", 1, "Easy"),
+                new VocabularyWord("RABBIT", "A small animal with long ears that hops.", 1, "Medium"),
+                new VocabularyWord("BANANA", "A long curved yellow fruit that monkeys love.", 1, "Difficult"),
+                new VocabularyWord("SUN", "The bright star that gives us light and heat.", 2, "Easy"),
+                new VocabularyWord("TURTLE", "A slow-moving reptile with a shell on its back.", 2, "Medium"),
+                new VocabularyWord("FOREST", "A large area covered with many trees.", 2, "Difficult"),
+                new VocabularyWord("KING", "The man who rules a kingdom.", 3, "Easy"),
+                new VocabularyWord("CASTLE", "A large strong building where kings and queens live.", 3, "Medium"),
+                new VocabularyWord("TREASURE", "A hidden collection of gold, jewels, and valuable things.", 3, "Difficult")
+            };
+            return words.Select(w => w.ToFileLine()).ToArray();
+        }
+
+        // ==========================================
+        // USER MANAGEMENT
+        // ==========================================
+        public static List<User> LoadUsers()
+        {
+            List<User> users = new List<User>();
+            foreach (string line in ReadLinesSafe(UserFile))
+            {
+                if (User.TryParse(line, out User user)) users.Add(user);
+            }
+            return users;
+        }
+
+        public static bool SaveUser(User user)
+        {
+            return AppendLineSafe(UserFile, user.ToFileLine());
+        }
+
+        public static bool UpdateUser(User updatedUser)
+        {
+            List<User> users = LoadUsers();
+            for (int i = 0; i < users.Count; i++)
+            {
+                if (users[i].Username.Equals(updatedUser.Username, StringComparison.OrdinalIgnoreCase))
+                {
+                    users[i] = updatedUser;
+                    break;
+                }
+            }
+            return WriteLinesSafe(UserFile, users.Select(u => u.ToFileLine()));
+        }
+
+        /// <summary>Updates several users at once with a single file write.</summary>
+        public static bool UpdateUsers(IEnumerable<User> updatedUsers)
+        {
+            List<User> users = LoadUsers();
+            foreach (User updated in updatedUsers)
+            {
+                int index = users.FindIndex(u => u.Username.Equals(updated.Username, StringComparison.OrdinalIgnoreCase));
+                if (index >= 0) users[index] = updated;
+            }
+            return WriteLinesSafe(UserFile, users.Select(u => u.ToFileLine()));
+        }
+
+        public static List<Student> LoadChildren(Parent parent)
+        {
+            return LoadUsers().OfType<Student>().Where(s => parent.IsParentOf(s)).ToList();
+        }
+
+        public static List<Student> LoadStudentsOfTeacher(string teacherUsername)
+        {
+            return LoadUsers().OfType<Student>()
+                .Where(s => s.IsAssigned &&
+                            s.TeacherName.Trim().Equals(teacherUsername.Trim(), StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        /// <summary>Removes accounts from Users.txt (matched by username AND role).</summary>
+        public static bool DeleteUsers(IEnumerable<User> usersToDelete)
+        {
+            List<User> toDelete = usersToDelete.ToList();
+
+            List<User> remaining = LoadUsers()
+                .Where(u => !toDelete.Any(d =>
+                    d.Username.Equals(u.Username, StringComparison.OrdinalIgnoreCase) &&
+                    d.Role.Equals(u.Role, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            return WriteLinesSafe(UserFile, remaining.Select(u => u.ToFileLine()));
+        }
+
+        /// <summary>Removes every saved quiz record that belongs to the given students.</summary>
+        public static bool DeleteScoresOf(IEnumerable<string> studentNames)
+        {
+            var names = new HashSet<string>(studentNames, StringComparer.OrdinalIgnoreCase);
+
+            List<ScoreRecord> remaining = LoadScores()
+                .Where(r => !names.Contains(r.StudentName))
+                .ToList();
+
+            return WriteLinesSafe(ScoreFile, remaining.Select(r => r.ToFileLine()));
+        }
+
+        // ==========================================
+        // VOCABULARY MANAGEMENT
+        // ==========================================
+        public static List<VocabularyWord> LoadVocabulary()
+        {
+            List<VocabularyWord> words = new List<VocabularyWord>();
+            foreach (string line in ReadLinesSafe(VocabFile))
+            {
+                if (VocabularyWord.TryParse(line, out VocabularyWord word)) words.Add(word);
+            }
+            return words;
+        }
+
+        public static bool SaveVocabulary(List<VocabularyWord> words)
+        {
+            return WriteLinesSafe(VocabFile, words.Select(w => w.ToFileLine()));
+        }
+
+        // ==========================================
+        // STORY MANAGEMENT
+        // ==========================================
+        public static List<Story> LoadStories()
+        {
+            List<Story> stories = new List<Story>();
+            foreach (string line in ReadLinesSafe(StoryFile))
+            {
+                if (Story.TryParse(line, out Story story)) stories.Add(story);
+            }
+            return stories;
+        }
+
+        public static bool SaveStory(Story story)
+        {
+            return AppendLineSafe(StoryFile, story.ToFileLine());
+        }
+
+        // ==========================================
+        // SCORE / PROGRESS MANAGEMENT
+        // ==========================================
+        public static List<ScoreRecord> LoadScores()
+        {
+            List<ScoreRecord> scores = new List<ScoreRecord>();
+            foreach (string line in ReadLinesSafe(ScoreFile))
+            {
+                if (ScoreRecord.TryParse(line, out ScoreRecord record)) scores.Add(record);
+            }
+            return scores;
+        }
+
+        public static List<ScoreRecord> LoadScores(string studentName)
+        {
+            return LoadScores()
+                .Where(r => r.StudentName.Equals(studentName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+
+        public static bool SaveScore(ScoreRecord record)
+        {
+            return AppendLineSafe(ScoreFile, record.ToFileLine());
+        }
+
+        public static bool LogQuizResult(ScoreRecord record)
+        {
+            return SaveScore(record);
+        }
+
+        // ==========================================
+        // CLASS MANAGEMENT
+        // ==========================================
+        public static List<SchoolClass> LoadClasses()
+        {
+            List<SchoolClass> classes = new List<SchoolClass>();
+            foreach (string line in ReadLinesSafe(ClassFile))
+            {
+                if (SchoolClass.TryParse(line, out SchoolClass c)) classes.Add(c);
+            }
+            return classes;
+        }
+
+        public static bool SaveClass(SchoolClass c)
+        {
+            return AppendLineSafe(ClassFile, c.ToFileLine());
+        }
+
+        public static bool SaveClasses(List<SchoolClass> classes)
+        {
+            return WriteLinesSafe(ClassFile, classes.Select(c => c.ToFileLine()));
+        }
+
+        public static SchoolClass FindClassByCode(string code)
+        {
+            if (string.IsNullOrWhiteSpace(code)) return null;
+            return LoadClasses().FirstOrDefault(c => c.JoinCode.Equals(code.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static SchoolClass FindClassByTeacher(string teacherUsername)
+        {
+            return LoadClasses().FirstOrDefault(c => c.TeacherUsername.Equals(teacherUsername, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+}
+
+===== FILE: InputHelper.cs =====
+
+using Spectre.Console;
+using System;
+
+namespace StorybookSpellingApp
+{
+    /// <summary>
+    /// Console input/output helpers and all input validation rules.
+    /// internal: only this program (assembly) can use it.
+    /// </summary>
+    internal static class InputHelper
+    {
+        // ---------- Input ----------
+        public static string ReadLine(string prompt)
+        {
+            Console.Write(prompt);
+            return (Console.ReadLine() ?? "").Trim();
+        }
+
+        public static bool IsBack(string input)
+        {
+            return string.Equals((input ?? "").Trim(), "B", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Boxed Yes / No menu (Up/Down + Enter, or press 1 / 2).</summary>
+        public static bool ConfirmYesNo(string prompt)
+        {
+            int pick = MenuBox.Show("Confirm", new[] { "Yes", "No" }, null,
+            "Please confirm", Esc((prompt ?? "").Trim()));
+            return pick == 0;
+        }
+
+        // ---------- Validation ----------
+        /// <summary>Words must be 2-30 letters only (no digits, spaces, or symbols).</summary>
+        public static bool IsValidWord(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || text.Length < 2 || text.Length > 30) return false;
+            foreach (char c in text)
+            {
+                if (!char.IsLetter(c)) return false;
+            }
+            return true;
+        }
+
+        /// <summary>Definitions: not empty, max 200 chars, and no '|' (reserved as the file separator).</summary>
+        public static bool IsValidDefinition(string text)
+        {
+            return !string.IsNullOrWhiteSpace(text) && text.Length <= 200 && !text.Contains("|");
+        }
+
+        /// <summary>Usernames: 3-25 letters, digits, or spaces.</summary>
+        public static bool IsValidUsername(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || text.Length < 3 || text.Length > 25) return false;
+            foreach (char c in text)
+            {
+                // Allow letters, digits, and spaces
+                if (!char.IsLetterOrDigit(c) && c != ' ') return false;
+            }
+            return true;
+        }
+
+        // ---------- Output ----------
+        /// <summary>
+        /// Makes user-typed text safe to print with Spectre markup
+        /// (otherwise a '[' in a definition would crash the screen).
+        /// </summary>
+        public static string Esc(string text)
+        {
+            return Markup.Escape(text ?? "");
+        }
+
+        public static void ShowError(string message)
+        {
+            Ui.Error(Esc((message ?? "").Trim()));
+        }
+
+        public static void ShowSuccess(string message)
+        {
+            Ui.Success(Esc((message ?? "").Trim()));
+        }
+
+        public static void Pause(string message = "Press Enter to continue...")
+        {
+            Ui.Pause(message);
+        }
+    }
+}
+
+
+
+===== FILE: Interfaces.cs =====
+
+namespace StorybookSpellingApp
+{
+    // Interfaces define a contract: a class that implements one must provide every member.
+
+    /// <summary>Teacher ability: maintain the vocabulary list.</summary>
+    public interface IVocabularyManager
+    {
+        void AddWord();
+        void ViewWords();
+        void EditWord();
+        void DeleteWord();
+    }
+
+    /// <summary>Teacher ability: review student performance.</summary>
+    public interface IReportViewer
+    {
+        void ViewAllScores();
+        void ViewProgressSummary();
+    }
+
+    /// <summary>Taking a quiz and reviewing results (Student alone, or Parent guiding a child).</summary>
+    public interface IQuizTaker
+    {
+        void RunQuiz();
+        void ViewHistory();
+    }
+
+    /// <summary>Parent ability: manage the children's accounts.</summary>
+    public interface IChildManager
+    {
+        void AddChild();
+        void ViewChildren();
+        void DeleteChild();
+    }
+}
+
+===== FILE: ParentPortal.cs =====
+
+using Spectre.Console;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace StorybookSpellingApp
+{
+    /// <summary>
+    /// Parent / guardian menu. Students in grades 1-3 usually cannot use the program alone,
+    /// so a parent registers the children, practices together with them, and checks progress.
+    /// A parent only ever sees their own children.
+    /// </summary>
+    public class ParentPortal : Portal, IQuizTaker, IChildManager
+    {
+        private readonly Parent _parent;
+
+
+        public ParentPortal(Parent parent) : base(parent)
+        {
+            _parent = parent;
+        }
+
+        public override void ShowMenu()
+        {
+            string[] items = { "Add a Child's Account", "View My Children", "Read Storybooks to Children",
+                       "Start Guided Quiz Mode", "View Children's Progress & History",
+                       "Delete a Child's Account", "Delete My Account", "Logout" };
+
+            bool logout = false;
+            while (!logout)
+            {
+                AnsiConsole.Clear();
+
+                int pick = MenuBox.Show("Choose an action", items, null,
+                    $"Welcome, {InputHelper.Esc(_parent.Username)}",
+                    "[bold]PARENT / GUARDIAN PORTAL[/]");
+
+                switch (pick)
+                {
+                    case 0: AddChild(); break;
+                    case 1: ViewChildren(); break;
+                    case 2: ReadStoriesForChildMenu(); break;
+                    case 3: RunQuiz(); break;
+                    case 4: ViewHistory(); break;
+                    case 5: DeleteChild(); break;
+                    case 6: if (DeleteMyAccount()) logout = true; break;
+                    default: AnsiConsole.Clear(); logout = true; break;
+                }
+            }
+        }
+
+        // ---------- IChildManager ----------
+        public void AddChild()
+        {
+            AuthService.AddChild(_parent);
+        }
+
+        public void ViewChildren()
+        {
+            AnsiConsole.Clear();
+            Ui.Banner("My children");
+
+            List<Student> children = FileManager.LoadChildren(_parent);
+
+            if (children.Count == 0)
+            {
+                Ui.Note("No children added yet. Choose 'Add a Child's Account' first.");
+            }
+            else
+            {
+                List<ScoreRecord> allScores = FileManager.LoadScores();
+
+                var table = Ui.NewTable("Child", "Grade", "Teacher", "Class", "Status", "Quizzes");
+
+                foreach (Student child in children.OrderBy(c => c.Username, StringComparer.OrdinalIgnoreCase))
+                {
+                    int quizzes = allScores.Count(r =>
+                        r.StudentName.Equals(child.Username, StringComparison.OrdinalIgnoreCase));
+
+                    string teacher = "-";
+                    string className = "-";
+                    string status = "[yellow]Waiting for teacher[/]";
+
+                    if (child.IsAssigned)
+                    {
+                        teacher = InputHelper.Esc(child.TeacherName);
+                        SchoolClass cls = FileManager.FindClassByCode(child.ClassCode);
+                        if (cls != null) className = InputHelper.Esc(cls.ClassName);
+                        status = "[green]In class[/]";
+                    }
+
+                    table.AddRow(
+                        InputHelper.Esc(child.Username),
+                        $"Grade {child.GradeLevel}",
+                        teacher,
+                        className,
+                        status,
+                        quizzes.ToString());
+                }
+
+                Ui.ShowTable(table);
+
+                int waiting = children.Count(c => !c.IsAssigned);
+                if (waiting > 0)
+                    Ui.Note($"{waiting} child(ren) not in a class yet.\n[grey]Quizzes, stories and vocabulary unlock when the teacher adds them.[/]");
+            }
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        // ---------- account deletion ----------
+        /// <summary>Lets the parent permanently delete one of their children's accounts.</summary>
+        public void DeleteChild()
+        {
+            const string Title = "Delete a child's account";
+
+            List<Student> children = FileManager.LoadChildren(_parent)
+                .OrderBy(c => c.Username, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            AnsiConsole.Clear();
+
+            if (children.Count == 0)
+            {
+                Ui.Banner(Title);
+                Ui.Note("No child accounts found.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            var labels = children.Select(c => $"{c.Username} (Grade {c.GradeLevel})").ToList();
+            labels.Add("Back");
+
+            int index = Ui.Choose("Select a child's account to delete", labels,
+                Title, "[bold]Warning: this cannot be undone[/]");
+
+            if (index < 0 || index >= children.Count) return;
+
+            Student target = children[index];
+            int quizCount = FileManager.LoadScores(target.Username).Count;
+
+            AnsiConsole.Clear();
+            Ui.Banner(Title);
+            if (!InputHelper.ConfirmYesNo(
+                    $"Permanently delete '{target.Username}' and {quizCount} saved quiz record(s)? This cannot be undone."))
+            {
+                AnsiConsole.Clear();
+                Ui.Banner(Title);
+                Ui.Note("Delete cancelled.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            if (!AuthService.ConfirmPassword(_parent, "CONFIRM DELETE",
+                    $"Enter your password to delete {target.Username}"))
+            {
+                AnsiConsole.Clear();
+                Ui.Banner(Title);
+                Ui.Note("Password not confirmed. Nothing was deleted.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            AnsiConsole.Clear();
+            Ui.Banner(Title);
+
+            bool ok = FileManager.DeleteUsers(new User[] { target });
+            if (ok) FileManager.DeleteScoresOf(new[] { target.Username });
+
+            if (ok) Ui.Success($"{InputHelper.Esc(target.Username)}'s account has been deleted.");
+            else Ui.Error("Failed to delete the account.");
+
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        /// <summary>
+        /// Lets the parent permanently delete their own account.
+        /// Returns true if the account was deleted (the caller then logs out).
+        /// </summary>
+        private bool DeleteMyAccount()
+        {
+            const string Title = "Delete my account";
+
+            List<Student> children = FileManager.LoadChildren(_parent);
+            bool deleteChildren = false;
+
+            AnsiConsole.Clear();
+
+            if (children.Count > 0)
+            {
+                string names = string.Join(", ", children.Select(c => c.Username));
+                string[] options =
+                {
+                    "Delete my account AND my children's accounts",
+                    "Delete my account only (keep my children's accounts)",
+                    "Back"
+                };
+
+                int pick = Ui.Choose("What should happen to your children's accounts?", options, Title,
+                    $"[bold]You have {children.Count} child account(s)[/]\n[grey]{InputHelper.Esc(names)}[/]");
+
+                if (pick < 0 || pick >= 2) return false;
+                deleteChildren = pick == 0;
+            }
+
+            string question;
+            if (children.Count == 0)
+            {
+                question = $"Permanently delete your parent account '{_parent.Username}'? This cannot be undone.";
+            }
+            else if (deleteChildren)
+            {
+                int quizCount = FileManager.LoadScores()
+                    .Count(r => children.Any(c => c.Username.Equals(r.StudentName, StringComparison.OrdinalIgnoreCase)));
+                question = $"Permanently delete your account, {children.Count} child account(s) and {quizCount} quiz record(s)? This cannot be undone.";
+            }
+            else
+            {
+                question = $"Permanently delete your account? Your {children.Count} child account(s) will be kept but no longer linked to a parent. This cannot be undone.";
+            }
+
+            AnsiConsole.Clear();
+            Ui.Banner(Title);
+            if (!InputHelper.ConfirmYesNo(question))
+            {
+                AnsiConsole.Clear();
+                Ui.Banner(Title);
+                Ui.Note("Delete cancelled.");
+                InputHelper.Pause("Press Enter to continue...");
+                return false;
+            }
+
+            if (!AuthService.ConfirmPassword(_parent, "CONFIRM DELETE",
+                    "Enter your password to delete your account"))
+            {
+                AnsiConsole.Clear();
+                Ui.Banner(Title);
+                Ui.Note("Password not confirmed. Nothing was deleted.");
+                InputHelper.Pause("Press Enter to continue...");
+                return false;
+            }
+
+            AnsiConsole.Clear();
+            Ui.Banner(Title);
+
+            bool ok = true;
+
+            if (children.Count > 0)
+            {
+                if (deleteChildren)
+                {
+                    ok = FileManager.DeleteUsers(children);
+                    if (ok) FileManager.DeleteScoresOf(children.Select(c => c.Username));
+                }
+                else
+                {
+                    // Keep the children, but cut the link so a future parent with the same name cannot see them
+                    foreach (Student c in children) c.UnlinkParent();
+                    ok = FileManager.UpdateUsers(children);
+                }
+            }
+
+            if (ok) ok = FileManager.DeleteUsers(new User[] { _parent });
+
+            if (!ok)
+            {
+                Ui.Error("Something went wrong while deleting your account.");
+                InputHelper.Pause("Press Enter to continue...");
+                return false;
+            }
+
+            Ui.Success("Your account has been deleted. Goodbye!");
+            InputHelper.Pause("Press Enter to continue...");
+            return true;
+        }
+
+        // ---------- IQuizTaker ----------
+        /// <summary>Guided quiz: parent selects a child and difficulty tier before running the quiz.</summary>
+        public void RunQuiz()
+        {
+            Student child = PickChild();
+            if (child == null) return;
+
+            if (!child.IsAssigned)
+            {
+                ShowNotAssigned(child);
+                return;
+            }
+
+            AnsiConsole.Clear();
+            string tier = Ui.ChooseTier("Select difficulty tier", "Quiz Setup",
+                $"[bold]GUIDED QUIZ MODE - {InputHelper.Esc(child.Username.ToUpper())} (Grade {child.GradeLevel})[/]\n[grey]Select difficulty category[/]");
+            if (tier == null) return;
+
+            new QuizSession(child.Username, child.GradeLevel, tier).Run();
+        }
+
+        /// <summary>Tells the parent that the child must be added to a class before using this feature.</summary>
+        private static void ShowNotAssigned(Student child)
+        {
+            AnsiConsole.Clear();
+            Ui.Banner("Waiting for the teacher");
+            Ui.Note($"{InputHelper.Esc(child.Username)} is not in a class yet.\n[grey]Stories, vocabulary words and quizzes unlock when the teacher adds your child to the class.[/]");
+            InputHelper.Pause("Press Enter to go back...");
+        }
+
+        private void ReadStoriesForChildMenu()
+        {
+            List<Student> children = FileManager.LoadChildren(_parent);
+
+            if (children.Count == 0)
+            {
+                AnsiConsole.Clear();
+                Ui.Banner("Read storybooks");
+                Ui.Note("No child accounts found. Please create a child account first!");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            AnsiConsole.Clear();
+            var childChoices = children.Select(c => $"{c.Username} (Grade {c.GradeLevel})").ToList();
+            childChoices.Add("Back to Menu");
+
+            int childIndex = Ui.Choose("Select a child", childChoices,
+                "Read storybooks", "[bold]Whose grade level stories do you want to read?[/]");
+
+            if (childIndex < 0 || childIndex >= children.Count) return;
+
+            Student selectedChild = children[childIndex];
+
+            if (!selectedChild.IsAssigned)
+            {
+                ShowNotAssigned(selectedChild);
+                return;
+            }
+
+            int targetGrade = selectedChild.GradeLevel;
+
+            while (true)
+            {
+                AnsiConsole.Clear();
+
+                string tier = Ui.ChooseTier("Select difficulty tier to read",
+                    "Parent story reader",
+                    $"[bold]GRADE {targetGrade} - {InputHelper.Esc(selectedChild.Username)}[/]");
+
+                if (tier == null) break;
+
+                List<Story> stories = FileManager.LoadStories()
+                    .Where(s => s.GradeLevel == targetGrade &&
+                                s.Difficulty.Equals(tier, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (stories.Count == 0)
+                {
+                    AnsiConsole.Clear();
+                    Ui.Banner($"{tier} stories (Grade {targetGrade})");
+                    Ui.Note($"No {tier.ToLower()} stories found for Grade {targetGrade} yet.");
+                    InputHelper.Pause("Press Enter to continue...");
+                    continue;
+                }
+
+                var storyChoices = stories.Select(s => s.Title).ToList();
+                storyChoices.Add("Back");
+
+                AnsiConsole.Clear();
+                int storyIndex = Ui.Choose("Select a story to read aloud", storyChoices,
+                    $"{tier} stories", $"[bold]GRADE {targetGrade}[/]");
+
+                if (storyIndex < 0 || storyIndex >= stories.Count) continue;
+
+                Story chosenStory = stories[storyIndex];
+                AnsiConsole.Clear();
+                Ui.Banner(chosenStory.Title, $"Grade {chosenStory.GradeLevel} - {chosenStory.Difficulty} Tier");
+                Ui.TextBox("Story", chosenStory.Content);
+                InputHelper.Pause("Press Enter to continue...");
+            }
+        }
+
+        public void ViewHistory()
+        {
+            AnsiConsole.Clear();
+            Ui.Banner("Children's progress summary");
+
+            List<Student> children = FileManager.LoadChildren(_parent);
+            if (children.Count == 0)
+            {
+                Ui.Note("No children added yet. Choose 'Add a Child's Account' first.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            List<ScoreRecord> allScores = FileManager.LoadScores();
+
+            var table = Ui.NewTable("Child", "Quizzes", "Best Score", "Overall Progress");
+
+            foreach (Student child in children.OrderBy(c => c.Username))
+            {
+                List<ScoreRecord> mine = allScores
+                    .Where(r => r.StudentName.Equals(child.Username, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (mine.Count == 0)
+                {
+                    table.AddRow(InputHelper.Esc(child.Username), "0", "-", "-");
+                }
+                else
+                {
+                    double best = mine.Max(r => r.Percentage);
+                    int totalSum = mine.Sum(r => r.Total);
+                    double overall = totalSum > 0 ? (double)mine.Sum(r => r.Score) / totalSum * 100 : 0;
+
+                    table.AddRow(
+                        InputHelper.Esc(child.Username),
+                        mine.Count.ToString(),
+                        $"{best:0}%",
+                        $"{overall:0}%"
+                    );
+                }
+            }
+
+            Ui.ShowTable(table);
+
+            // If you also have a detailed individual history view or sub-table showing difficulty tiers per student,
+            // you can apply the color coding like this:
+            /*
+            foreach (ScoreRecord r in ordered)
+            {
+                string diffColor = r.Difficulty.Equals("Easy", StringComparison.OrdinalIgnoreCase) ? "green"
+                                 : r.Difficulty.Equals("Medium", StringComparison.OrdinalIgnoreCase) ? "deepskyblue1"
+                                 : "red";
+
+                string formattedDifficulty = $"[{diffColor}]{r.Difficulty}[/]";
+                // Pass formattedDifficulty into your AddRow method
+            }
+            */
+
+            ChartHelper.ShowFamilyChart("Overall Progress by Child",
+                children.OrderBy(c => c.Username).Select(child =>
+                {
+                    var mine = allScores
+                        .Where(r => r.StudentName.Equals(child.Username, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+
+                    int totalSum = mine.Sum(r => r.Total);
+                    double? overall = mine.Count == 0 || totalSum == 0
+                        ? (double?)null
+                        : (double)mine.Sum(r => r.Score) / totalSum * 100;
+
+                    return (child.Username, overall);
+                }).ToList());
+
+            // Optional export feature per student progress view
+            if (children.Count == 1)
+            {
+                if (InputHelper.ConfirmYesNo("Do you want to export this student's progress report to a .txt file?"))
+                {
+                    string exportedPath = ReportExporter.ExportStudentReport(children[0].Username, children[0].GradeLevel);
+                    if (!string.IsNullOrEmpty(exportedPath))
+                        Ui.Success($"Report successfully saved to:\n{InputHelper.Esc(exportedPath)}");
+                }
+            }
+            else
+            {
+                if (InputHelper.ConfirmYesNo("Do you want to export a specific child's progress report?"))
+                {
+                    Student targetChild = PickChild();
+                    if (targetChild != null)
+                    {
+                        string exportedPath = ReportExporter.ExportStudentReport(targetChild.Username, targetChild.GradeLevel);
+                        if (!string.IsNullOrEmpty(exportedPath))
+                            Ui.Success($"Report successfully saved to:\n{InputHelper.Esc(exportedPath)}");
+                    }
+                }
+            }
+
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        // ---------- helpers ----------
+        /// <summary>Returns the chosen child, or null if there is none or the parent goes back.</summary>
+        private Student PickChild()
+        {
+            List<Student> children = FileManager.LoadChildren(_parent);
+
+            if (children.Count == 0)
+            {
+                AnsiConsole.Clear();
+                Ui.Banner("Select a child");
+                Ui.Note("No child accounts found. Choose 'Add a Child's Account' first.");
+                InputHelper.Pause("Press Enter to continue...");
+                return null;
+            }
+
+            if (children.Count == 1) return children[0]; // only one child: no need to ask
+
+            AnsiConsole.Clear();
+
+            var labels = children.Select(c => $"{c.Username} (Grade {c.GradeLevel})").ToList();
+            labels.Add("Back");
+
+            int index = Ui.Choose("Select a child", labels, "Select a child", "[bold]Who is this for?[/]");
+            return index >= 0 && index < children.Count ? children[index] : null;
+        }
+    }
+}
+
+===== FILE: Portal.cs =====
+
+namespace StorybookSpellingApp
+{
+    /// <summary>
+    /// Abstract base class for the menus (abstraction). It cannot be created directly;
+    /// TeacherPortal, StudentPortal and ParentPortal must override ShowMenu().
+    /// </summary>
+    public abstract class Portal
+    {
+        // protected: visible to this class and its derived classes only
+        protected User CurrentUser { get; private set; }
+
+        protected Portal(User user)
+        {
+            CurrentUser = user;
+        }
+
+        public abstract void ShowMenu();
+    }
+}
+
+
+===== FILE: Program.cs =====
+
+using Spectre.Console;
+using Spectre.Console.Rendering;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+
+namespace StorybookSpellingApp
+{
+    public class Program
+    {
+        private const string LoginChoice = "Login (Student / Parent / Teacher)";
+        private const string TeacherChoice = "Register as Teacher";
+        private const string ParentChoice = "Register as Parent & Student";
+        private const string ExitChoice = "Exit Application";
+
+        // Theme colors come from Ui.cs, so the whole app stays in sync.
+        private static string Primary => Ui.Primary;
+        private const string Accent = Ui.Accent;
+
+        // Solid block letters (5 rows each) used for the big title.
+        private static readonly Dictionary<char, string[]> BlockFont = new Dictionary<char, string[]>
+        {
+            ['S'] = new[] { " ████", "█    ", " ███ ", "    █", "████ " },
+            ['T'] = new[] { "█████", "  █  ", "  █  ", "  █  ", "  █  " },
+            ['O'] = new[] { " ███ ", "█   █", "█   █", "█   █", " ███ " },
+            ['R'] = new[] { "████ ", "█   █", "████ ", "█  █ ", "█   █" },
+            ['Y'] = new[] { "█   █", " █ █ ", "  █  ", "  █  ", "  █  " },
+            ['B'] = new[] { "████ ", "█   █", "████ ", "█   █", "████ " },
+            ['K'] = new[] { "█   █", "█  █ ", "███  ", "█  █ ", "█   █" }
+        };
+
+        public static void Main(string[] args)
+        {
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            FileManager.InitializeFiles();
+
+            string[] items = { LoginChoice, TeacherChoice, ParentChoice, ExitChoice };
+
+
+            bool running = true;
+            while (running)
+            {
+                try
+                {
+                    AnsiConsole.Clear();
+                    ShowTitle();
+                    int pick = MenuBox.Show("What would you like to do?", items);
+                    switch (items[pick])
+                    {
+                        case LoginChoice:
+                            User user = AuthService.Login();
+                            if (user != null)
+                            {
+                                // Polymorphism: the User object decides which Portal to create
+                                Portal portal = user.CreatePortal();
+                                Ui.SetTheme(user.Role);       // each role gets its own border color
+                                try { portal.ShowMenu(); }
+                                finally { Ui.ResetTheme(); }  // back to the default color on logout
+                            }
+                            break;
+
+                        case TeacherChoice:
+                            AuthService.CreateTeacherAccount();
+                            break;
+
+                        case ParentChoice:
+                            AuthService.RegisterParentAndChild();
+                            break;
+
+                        case ExitChoice:
+                            running = false;
+                            AnsiConsole.Clear();
+                            Ui.Banner("Thank you for using the Storybook Spelling App!");
+                            break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    InputHelper.ShowError("Unexpected error: " + ex.Message);
+                    InputHelper.Pause();
+                }
+            }
+        }
+
+        /// <summary>Big color-filled title and the welcome box.</summary>
+        private static void ShowTitle()
+        {
+            int width = 80;
+            try { width = Console.WindowWidth; }
+            catch (Exception) { }
+
+            if (width >= 60)
+                AnsiConsole.Write(Align.Center(new Markup(BuildBlockTitle("STORYBOOK"))));
+            else
+                AnsiConsole.Write(new Rule($"[bold {Primary}]STORYBOOK[/]"));
+
+            AnsiConsole.WriteLine();
+
+            AnsiConsole.Write(
+                new Panel(Align.Center(new Markup(
+                    $"[bold {Accent}]KIDS' STORYBOOK SPELLING & VOCABULARY APP[/]\n" +
+                    "[grey]Learn to spell, read stories, build your vocabulary[/]")))
+                    .Header($"[bold {Accent}]Welcome![/]")
+                    .HeaderAlignment(Justify.Center)
+                    .Border(BoxBorder.Rounded)
+                    .BorderStyle(Style.Parse(Primary))
+                    .Padding(1, 0));
+
+            AnsiConsole.WriteLine();
+        }
+
+        /// <summary>Builds the title from solid blocks, alternating the two theme colors letter by letter.</summary>
+        private static string BuildBlockTitle(string text)
+        {
+            var sb = new StringBuilder();
+            for (int row = 0; row < 5; row++)
+            {
+                for (int i = 0; i < text.Length; i++)
+                {
+                    string color = i % 2 == 0 ? Primary : Accent;
+                    string[] glyph = BlockFont[text[i]];
+                    sb.Append($"[{color}]{glyph[row]}[/]");
+                    if (i < text.Length - 1) sb.Append(' ');
+                }
+                if (row < 4) sb.Append('\n');
+            }
+            return sb.ToString();
+        }
+    }
+
+    /// <summary>
+    /// A centered, boxed, colored menu that the main screen and every portal share.
+    /// Up/Down move, Enter selects, number keys 1-9 jump to an item.
+    /// </summary>
+    internal static class MenuBox
+    {
+        private static string Primary => Ui.Primary;
+        private const string Accent = Ui.Accent;
+
+        /// <summary>
+        /// Shows the menu and returns the index of the chosen item.
+        /// headerTitle / headerMarkup (optional) draw a small centered box above the menu,
+        /// e.g. "Welcome, kyle" and "STUDENT PORTAL - GRADE 1". headerMarkup is Spectre markup,
+        /// so escape any user text with InputHelper.Esc.
+        /// </summary>
+        public static int Show(string boxTitle, string[] items, string[] icons = null,
+               string headerTitle = null, string headerMarkup = null,
+               bool allowEscape = false)
+        {
+            // Never let the box be narrower than its title (plus a little room for the header padding)
+            int textWidth = Math.Max(items.Max(i => i.Length), boxTitle.Length + 2);
+            int selected = 0;
+            int top = 0;                                   // first visible item (long lists scroll)
+            int visible = Math.Min(items.Length, 10);      // at most 10 rows shown at once
+
+            IRenderable Build()
+            {
+                var parts = new List<IRenderable>();
+
+                if (headerMarkup != null)
+                {
+                    var head = new Panel(Align.Center(new Markup(headerMarkup)))
+                        .Border(BoxBorder.Rounded)
+                        .BorderStyle(Style.Parse(Primary))
+                        .Padding(2, 0);
+                    if (headerTitle != null)
+                        head.Header($"[bold {Accent}] {headerTitle} [/]").HeaderAlignment(Justify.Center);
+
+                    parts.Add(Align.Center(head));
+                    parts.Add(new Markup(" "));
+                }
+
+                if (selected < top) top = selected;
+                else if (selected >= top + visible) top = selected - visible + 1;
+
+                var rows = new List<IRenderable>();
+                if (top > 0) rows.Add(new Markup("[grey]   ...[/]"));
+                for (int i = top; i < top + visible; i++)
+                {
+                    string text = Markup.Escape(items[i].PadRight(textWidth));
+                    string icon = (icons != null && i < icons.Length) ? icons[i] + "  " : "";
+
+                    if (i == selected)
+                        rows.Add(new Markup($"[black on {Accent}] ▶ {icon}{text} [/]"));
+                    else
+                        rows.Add(new Markup($"   {icon}{text} "));
+                }
+                if (top + visible < items.Length) rows.Add(new Markup("[grey]   ...[/]"));
+
+                var box = new Panel(new Rows(rows))
+                    .Header($"[bold {Accent}] {Markup.Escape(boxTitle)} [/]")
+                    .HeaderAlignment(Justify.Center)
+                    .Border(BoxBorder.Rounded)
+                    .BorderStyle(Style.Parse(Primary))
+                    .Padding(2, 1);
+
+                parts.Add(Align.Center(box));
+                parts.Add(Align.Center(new Markup(allowEscape
+                    ? "[grey]Up and down arrows to move  |  Enter to select  |  Esc to go back[/]"
+                    : "[grey]Up and down arrows to move  |  Enter to select[/]")));
+                return new Rows(parts);
+            }
+
+            AnsiConsole.Live(Build()).AutoClear(false).Start(ctx =>
+            {
+                while (true)
+                {
+                    ctx.UpdateTarget(Build());
+                    ctx.Refresh();
+
+                    ConsoleKeyInfo key = Console.ReadKey(true);
+
+                    if (key.Key == ConsoleKey.UpArrow)
+                        selected = (selected + items.Length - 1) % items.Length;
+                    else if (key.Key == ConsoleKey.DownArrow)
+                        selected = (selected + 1) % items.Length;
+                    else if (key.KeyChar >= '1' && key.KeyChar <= '9' && key.KeyChar - '1' < items.Length)
+                        selected = key.KeyChar - '1';
+                    else if (key.Key == ConsoleKey.Enter)
+                        break;
+                    else if (allowEscape && key.Key == ConsoleKey.Escape)
+                    {
+                        selected = -1;
+                        break;
+                    }
+                }
+            });
+
+            return selected;
+        }
+    }
+}
+
+===== FILE: QuizSession.cs =====
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Spectre.Console;
+
+namespace StorybookSpellingApp
+{
+    /// <summary>
+    /// Manages an interactive student spelling quiz session, evaluating answers,
+    /// providing guided hints on a first wrong try (which counts as a mistake),
+    /// randomizing question order, and letting users choose question counts across all grade levels.
+    /// </summary>
+    public class QuizSession
+    {
+        private readonly string _studentName;
+        private readonly int _gradeLevel;
+        private readonly string _difficulty;
+
+        public QuizSession(string studentName, int gradeLevel, string difficulty)
+        {
+            _studentName = studentName;
+            _gradeLevel = gradeLevel;
+            _difficulty = difficulty;
+        }
+
+        public void Run()
+        {
+            // Load vocabulary words filtered by grade level and difficulty tier
+            List<VocabularyWord> vocabularyPool = FileManager.LoadVocabulary()
+                .Where(w => w.GradeLevel == _gradeLevel && w.Difficulty.Equals(_difficulty, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (vocabularyPool.Count == 0)
+            {
+                AnsiConsole.Clear();
+                Ui.Banner($"Spelling quiz - Grade {_gradeLevel} ({_difficulty})");
+                Ui.Note($"No quiz words found for Grade {_gradeLevel} ({_difficulty} tier).\n[grey]Please ask your teacher to add some vocabulary words first![/]");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            // Ask how many questions the student/parent wants to take
+            int total = AskQuestionCount(vocabularyPool.Count);
+            if (total < 0) return; // User went back ('B')
+
+            // Randomize question order and take the chosen question count
+            Random rnd = new Random();
+            List<VocabularyWord> questions = vocabularyPool.OrderBy(w => rnd.Next()).Take(total).ToList();
+
+            int correctCount = 0;
+            int mistakeCount = 0;
+            int missedAfterHint = 0;
+            int totalItems = questions.Count;
+            string title = $"Spelling quiz - Grade {_gradeLevel} ({_difficulty})";
+
+            for (int i = 0; i < totalItems; i++)
+            {
+                var q = questions[i];
+
+                // Build visual block progress indicator (e.g., ■■□□□)
+                string filledBlocks = new string('■', i);
+                string emptyBlocks = new string('□', totalItems - i);
+                string progressBarIndicator = $"[springgreen1]{filledBlocks}[/][grey]{emptyBlocks}[/]";
+
+                string questionContext =
+                    $"[bold cyan1]Question {i + 1} of {totalItems}[/]   {progressBarIndicator}\n\n" +
+                    $"Spell the word for:\n[bold gold1]{InputHelper.Esc(q.Definition)}[/]";
+
+                string studentAnswer = Ui.Ask(title, "Your answer", "Type B to quit the quiz", context: questionContext);
+
+                if (InputHelper.IsBack(studentAnswer))
+                {
+                    if (InputHelper.ConfirmYesNo("Do you want to quit the quiz?"))
+                    {
+                        return;
+                    }
+                    i--;
+                    continue;
+                }
+
+                if (studentAnswer.Trim().Equals(q.Word, StringComparison.OrdinalIgnoreCase))
+                {
+                    AnsiConsole.Clear();
+                    Ui.Banner(title, $"Question {i + 1} of {totalItems}");
+
+                    var successPanel = new Panel(new Markup("[bold springgreen1]Correct! Great job![/]\n"))
+                        .Border(BoxBorder.Rounded)
+                        .BorderStyle(Style.Parse("springgreen1"))
+                        .Padding(2, 1);
+                    AnsiConsole.Write(Align.Center(successPanel));
+
+                    correctCount++;
+                }
+                else
+                {
+                    // First try was wrong -> Count as a mistake immediately, then show hint for a second try
+                    mistakeCount++;
+
+                    string hintContext = questionContext +
+                        $"\n\n[yellow]Not quite! Here is a guided hint:[/]\n[deepskyblue1]Hint:[/] {InputHelper.Esc(q.GetGuidedHint())}";
+
+                    string secondTry;
+                    while (true)
+                    {
+                        secondTry = Ui.Ask(title, "Try again", "Type B to quit the quiz",
+                            context: hintContext, maxLength: 40);
+
+                        if (!InputHelper.IsBack(secondTry)) break;   // a real answer, move on
+
+                        if (InputHelper.ConfirmYesNo("Do you want to quit the quiz?"))
+                            return;                                   // they chose to quit
+
+                        // they chose "No", so loop and ask "Try again" once more
+                    }
+
+                    AnsiConsole.Clear();
+                    Ui.Banner(title, $"Question {i + 1} of {totalItems}");
+                    if (secondTry.Trim().Equals(q.Word, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var hintPanel = new Panel(new Markup("[bold springgreen1]Correct with the hint![/]\n[grey](Counted as a mistake due to hint usage)[/]"))
+                            .Border(BoxBorder.Rounded)
+                            .BorderStyle(Style.Parse("springgreen1"))
+                            .Padding(2, 1);
+                        AnsiConsole.Write(Align.Center(hintPanel));
+                    }
+                    else
+                    {
+                        missedAfterHint++;
+                        var errorPanel = new Panel(new Markup($"[bold red]Incorrect.[/]\n[grey]The correct spelling was:[/] [bold gold1]{InputHelper.Esc(q.Word)}[/]"))
+                            .Border(BoxBorder.Rounded)
+                            .BorderStyle(Style.Parse("red"))
+                            .Padding(2, 1);
+                        AnsiConsole.Write(Align.Center(errorPanel));
+                    }
+
+                }
+
+                // Pause after every question so the student can see their result
+                if (i < totalItems - 1)
+                {
+                    InputHelper.Pause("Press Enter for the next question...");
+                }
+                else
+                {
+                    InputHelper.Pause("Press Enter to view your quiz results...");
+                }
+
+            }
+
+            // Final score reflects only first-try correct answers
+            int score = correctCount;
+
+            // Calculate straight percentage based on first-try correct answers
+            double finalPercentage = totalItems > 0 ? ((double)score / totalItems) * 100 : 0;
+
+            // Save record using the positional constructor matching ScoreRecord signature
+            ScoreRecord record = new ScoreRecord(_studentName, _gradeLevel, _difficulty, score, totalItems, mistakeCount, finalPercentage, missedAfterHint);
+            FileManager.SaveScore(record);
+
+            AnsiConsole.Clear();
+            string scoreColor = finalPercentage >= 80 ? "springgreen1" : finalPercentage >= 50 ? "yellow" : "red";
+
+            // Display completion summary with vibrant colors
+            Ui.Banner("Quiz completed!", title);
+            int neededHint = mistakeCount - missedAfterHint;
+
+            var resultsPanel = new Panel(
+                new Markup(
+                    $"[bold]Final Score:[/] [{scoreColor}]{score} / {totalItems}[/]\n" +
+                    $"[bold]Needed a hint:[/] [yellow]{neededHint}[/]\n" +
+                    $"[bold]Missed even with the hint:[/] [red]{missedAfterHint}[/]\n" +
+                    $"[bold]Final Percentage:[/] [{scoreColor}]{finalPercentage:0}%[/]"
+                )
+            ).Header("Your results").Border(BoxBorder.Rounded).BorderStyle(Style.Parse("cyan1")).Padding(2, 1);
+
+            AnsiConsole.Write(Align.Center(resultsPanel));
+            AnsiConsole.WriteLine();
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        /// <summary>
+        /// Asks how many questions to answer out of the available pool.
+        /// Pressing Enter selects all available questions; typing 'B' goes back.
+        /// </summary>
+        private int AskQuestionCount(int available)
+        {
+            string message = null;
+            while (true)
+            {
+                string input = Ui.Ask($"Spelling quiz - Grade {_gradeLevel} ({_difficulty})",
+                    "Number of questions",
+                    $"1 to {available}. Press Enter for all.",
+                    message,
+                    maxLength: 6,
+                    allowEmpty: true);
+
+                if (InputHelper.IsBack(input)) return -1;
+                if (string.IsNullOrWhiteSpace(input)) return available;
+
+                if (int.TryParse(input, out int count) && count >= 1 && count <= available)
+                {
+                    return count;
+                }
+
+                message = $"Please enter a valid number from 1 to {available}.";
+            }
+        }
+    }
+}
+
+===== FILE: ReportExporter.cs =====
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Spectre.Console;
+
+namespace StorybookSpellingApp
+{
+    public static class ReportExporter
+    {
+        private static readonly string ReportsDirectory = Path.Combine(AppContext.BaseDirectory, "Reports");
+
+        private static void EnsureDirectoryExists()
+        {
+            if (!Directory.Exists(ReportsDirectory))
+            {
+                Directory.CreateDirectory(ReportsDirectory);
+            }
+        }
+
+        /// <summary>Students of this teacher, limited to one class when cls is given (null = all classes).</summary>
+        private static List<Student> GetStudentsForExport(string teacherUsername, SchoolClass cls)
+        {
+            List<Student> students = FileManager.LoadStudentsOfTeacher(teacherUsername);
+            if (cls == null) return students;
+
+            return students
+                .Where(s => s.ClassCode.Equals(cls.JoinCode, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        /// <summary>Makes a class name safe to use inside a file name.</summary>
+        private static string SafeName(string text)
+        {
+            foreach (char c in Path.GetInvalidFileNameChars())
+                text = text.Replace(c, '_');
+            return text.Replace(' ', '_');
+        }
+
+        /// <summary>Text shown on the "Class" line of a report.</summary>
+        private static string ClassLabel(SchoolClass cls)
+        {
+            return cls == null ? "All classes" : cls.ClassName;
+        }
+
+
+        public static string ExportStudentReport(string studentUsername, int gradeLevel)
+        {
+            try
+            {
+                EnsureDirectoryExists();
+
+                List<ScoreRecord> scores = FileManager.LoadScores()
+                    .Where(r => r.StudentName.Equals(studentUsername, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(r => r.Timestamp)
+                    .ToList();
+
+                string fileName = $"Report_{studentUsername}_Grade{gradeLevel}_{DateTime.Now:yyyyMMdd_HHmmss}.txt";
+                string filePath = Path.Combine(ReportsDirectory, fileName);
+
+                using (StreamWriter writer = new StreamWriter(filePath))
+                {
+                    writer.WriteLine("==========================================================");
+                    writer.WriteLine("        STORYBOOK SPELLING APP - STUDENT PROGRESS REPORT   ");
+                    writer.WriteLine("==========================================================");
+                    writer.WriteLine($"Generated On : {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                    writer.WriteLine($"Student Name : {studentUsername}");
+                    writer.WriteLine($"Grade Level  : Grade {gradeLevel}");
+                    writer.WriteLine("----------------------------------------------------------");
+
+                    if (scores.Count == 0)
+                    {
+                        writer.WriteLine("Status       : No completed quizzes found on record.");
+                    }
+                    else
+                    {
+                        int totalQuizzes = scores.Count;
+                        int totalCorrect = scores.Sum(s => s.Score);
+                        int totalQuestions = scores.Sum(s => s.Total);
+                        int totalMistakes = scores.Sum(s => s.Errors);
+                        double overallPercentage = ((double)totalCorrect / totalQuestions) * 100;
+                        double bestScore = scores.Max(s => s.Percentage);
+
+                        writer.WriteLine($"Total Quizzes Attempted : {totalQuizzes}");
+                        writer.WriteLine($"Overall Correct Answers : {totalCorrect} / {totalQuestions}");
+                        writer.WriteLine($"Total Mistakes Recorded : {totalMistakes}");
+                        writer.WriteLine($"Missed Even With Hint   : {scores.Sum(s => s.MissedAfterHint)}");
+                        writer.WriteLine($"Best Single Quiz Score  : {bestScore:0}%");
+                        writer.WriteLine($"Cumulative Progress     : {overallPercentage:0.0}%");
+                        writer.WriteLine("----------------------------------------------------------");
+                        writer.WriteLine("QUIZ HISTORY DETAIL:");
+                        writer.WriteLine(string.Format("{0,-20} | {1,-10} | {2,-8} | {3,-10} | {4,-8}", "Date & Time", "Tier", "Score", "Mistakes", "Percent"));
+                        writer.WriteLine(new string('-', 68));
+
+                        foreach (var record in scores)
+                        {
+                            writer.WriteLine(string.Format(
+                                "{0,-20} | {1,-10} | {2,-8} | {3,-10} | {4,-8}",
+                                record.Timestamp.ToString("yyyy-MM-dd HH:mm"),
+                                record.Difficulty,
+                                $"{record.Score}/{record.Total}",
+                                record.Errors,
+                                $"{record.Percentage:0}%"
+                            ));
+                        }
+                    }
+
+                    writer.WriteLine("==========================================================");
+                    writer.WriteLine("                      END OF REPORT                       ");
+                    writer.WriteLine("==========================================================");
+                }
+
+                return filePath;
+            }
+            catch (Exception ex)
+            {
+                Ui.Error($"Error saving student report: {InputHelper.Esc(ex.Message)}");
+                InputHelper.Pause("Press Enter to continue...");
+                return string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// Exports a class summary. Pass a SchoolClass to export just that class,
+        /// or leave cls as null to include every class of the teacher.
+        /// </summary>
+        public static string ExportClassReport(int gradeLevel, string teacherUsername, SchoolClass cls = null)
+        {
+            try
+            {
+                EnsureDirectoryExists();
+
+                // Only students this teacher added to their class (never unassigned ones)
+                List<Student> students = GetStudentsForExport(teacherUsername, cls);
+                List<ScoreRecord> allScores = FileManager.LoadScores();
+
+                string classPart = cls == null ? "" : $"_{SafeName(cls.ClassName)}";
+                string fileName = $"ClassReport_Grade{gradeLevel}{classPart}_{DateTime.Now:yyyyMMdd_HHmmss}.txt";
+                string filePath = Path.Combine(ReportsDirectory, fileName);
+
+                using (StreamWriter writer = new StreamWriter(filePath))
+                {
+                    writer.WriteLine("==========================================================");
+                    writer.WriteLine("      STORYBOOK SPELLING APP - CLASS SUMMARY REPORT       ");
+                    writer.WriteLine("==========================================================");
+                    writer.WriteLine($"Generated On : {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                    writer.WriteLine($"Grade Level  : Grade {gradeLevel}");
+                    writer.WriteLine($"Class        : {ClassLabel(cls)}");
+                    writer.WriteLine($"Total Students Enrolled : {students.Count}");
+                    writer.WriteLine("----------------------------------------------------------");
+
+                    if (students.Count == 0)
+                    {
+                        writer.WriteLine(cls == null
+                            ? "No students have been added to your class yet."
+                            : "No students have been added to this class yet.");
+                    }
+                    else
+                    {
+                        writer.WriteLine("STUDENT PERFORMANCE SUMMARY:");
+                        writer.WriteLine(string.Format("{0,-20} | {1,-10} | {2,-12} | {3,-16}", "Student Name", "Quizzes", "Total Score", "Overall Progress"));
+                        writer.WriteLine(new string('-', 66));
+
+                        foreach (var student in students)
+                        {
+                            var studentScores = allScores
+                                .Where(s => s.StudentName.Equals(student.Username, StringComparison.OrdinalIgnoreCase))
+                                .ToList();
+
+                            if (studentScores.Count == 0)
+                            {
+                                writer.WriteLine(string.Format("{0,-20} | {1,-10} | {2,-12} | {3,-16}", student.Username, "0", "0/0", "N/A"));
+                            }
+                            else
+                            {
+                                int correct = studentScores.Sum(s => s.Score);
+                                int total = studentScores.Sum(s => s.Total);
+                                double progress = ((double)correct / total) * 100;
+
+                                writer.WriteLine(string.Format(
+                                    "{0,-20} | {1,-10} | {2,-12} | {3,-16}",
+                                    student.Username,
+                                    studentScores.Count,
+                                    $"{correct}/{total}",
+                                    $"{progress:0.0}%"));
+                            }
+                        }
+                    }
+
+                    writer.WriteLine("==========================================================");
+                    writer.WriteLine("                      END OF REPORT                       ");
+                    writer.WriteLine("==========================================================");
+                }
+
+                return filePath;
+            }
+            catch (Exception ex)
+            {
+                Ui.Error($"Error saving class report: {InputHelper.Esc(ex.Message)}");
+                InputHelper.Pause("Press Enter to continue...");
+                return string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// Exports quiz records of one difficulty tier. Pass a SchoolClass to export just
+        /// that class, or leave cls as null to include every class of the teacher.
+        /// </summary>
+        public static string ExportTierReport(int gradeLevel, string tier, string teacherUsername, SchoolClass cls = null)
+        {
+            try
+            {
+                EnsureDirectoryExists();
+
+                List<ScoreRecord> records = FileManager.LoadScores();
+
+                var gradeStudentNames = GetStudentsForExport(teacherUsername, cls)
+                    .Select(s => s.Username)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var filteredRecords = records
+                    .Where(r => gradeStudentNames.Contains(r.StudentName) &&
+                                r.Difficulty.Equals(tier, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(r => r.Timestamp)
+                    .ToList();
+
+                string classPart = cls == null ? "" : $"_{SafeName(cls.ClassName)}";
+                string fileName = $"TierReport_Grade{gradeLevel}{classPart}_{tier}_{DateTime.Now:yyyyMMdd_HHmmss}.txt";
+                string filePath = Path.Combine(ReportsDirectory, fileName);
+
+                using (StreamWriter writer = new StreamWriter(filePath))
+                {
+                    writer.WriteLine("==========================================================");
+                    writer.WriteLine($"   STORYBOOK SPELLING APP - {tier.ToUpper()} TIER REPORT");
+                    writer.WriteLine("==========================================================");
+                    writer.WriteLine($"Generated On : {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                    writer.WriteLine($"Grade Level  : Grade {gradeLevel}");
+                    writer.WriteLine($"Class        : {ClassLabel(cls)}");
+                    writer.WriteLine($"Tier Filter  : {tier}");
+                    writer.WriteLine("----------------------------------------------------------");
+
+                    if (filteredRecords.Count == 0)
+                    {
+                        writer.WriteLine("No quiz records found for this tier.");
+                    }
+                    else
+                    {
+                        writer.WriteLine(string.Format("{0,-20} | {1,-15} | {2,-8} | {3,-10} | {4,-8}", "Date & Time", "Student Name", "Score", "Mistakes", "Percent"));
+                        writer.WriteLine(new string('-', 73));
+
+                        foreach (var r in filteredRecords)
+                        {
+                            writer.WriteLine(string.Format(
+                                "{0,-20} | {1,-15} | {2,-8} | {3,-10} | {4,-8}",
+                                r.Timestamp.ToString("yyyy-MM-dd HH:mm"),
+                                r.StudentName,
+                                $"{r.Score}/{r.Total}",
+                                r.Errors,
+                                $"{r.Percentage:0}%"
+                            ));
+                        }
+                    }
+
+                    writer.WriteLine("==========================================================");
+                    writer.WriteLine("                      END OF REPORT                       ");
+                    writer.WriteLine("==========================================================");
+                }
+
+                return filePath;
+            }
+            catch (Exception ex)
+            {
+                Ui.Error($"Error saving tier report: {InputHelper.Esc(ex.Message)}");
+                InputHelper.Pause("Press Enter to continue...");
+                return string.Empty;
+            }
+        }
+    }
+}
+
+===== FILE: SchoolClass.cs =====
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace StorybookSpellingApp
+{
+    /// <summary>A teacher's class: name, grade and a join code that parents can use.</summary>
+    public class SchoolClass
+    {
+        private const string CodeChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+        public string ClassName { get; private set; }
+        public string TeacherUsername { get; private set; }
+        public int GradeLevel { get; private set; }
+        public string JoinCode { get; private set; }
+
+        public SchoolClass(string className, string teacherUsername, int gradeLevel, string joinCode)
+        {
+            ClassName = (className ?? "").Trim();
+            TeacherUsername = teacherUsername ?? "";
+            GradeLevel = gradeLevel;
+            JoinCode = (joinCode ?? "").Trim().ToUpperInvariant();
+        }
+
+        public static bool IsValidName(string text)
+        {
+            return !string.IsNullOrWhiteSpace(text) && text.Trim().Length <= 30 && !text.Contains("|");
+        }
+
+        /// <summary>Creates a code like G2-K7P4 that is not already used.</summary>
+        public static string GenerateCode(int grade, IEnumerable<string> existingCodes)
+        {
+            var taken = new HashSet<string>(existingCodes, StringComparer.OrdinalIgnoreCase);
+            Random rnd = new Random();
+            while (true)
+            {
+                string suffix = new string(Enumerable.Range(0, 4)
+                    .Select(_ => CodeChars[rnd.Next(CodeChars.Length)]).ToArray());
+                string code = $"G{grade}-{suffix}";
+                if (!taken.Contains(code)) return code;
+            }
+        }
+
+        /// <summary>File format: ClassName|TeacherUsername|GradeLevel|JoinCode</summary>
+        public string ToFileLine()
+        {
+            return $"{ClassName}|{TeacherUsername}|{GradeLevel}|{JoinCode}";
+        }
+
+        public static bool TryParse(string line, out SchoolClass result)
+        {
+            result = null;
+            if (string.IsNullOrWhiteSpace(line)) return false;
+
+            string[] parts = line.Split('|');
+            if (parts.Length < 4) return false;
+            if (!int.TryParse(parts[2], out int grade)) return false;
+            if (string.IsNullOrWhiteSpace(parts[0]) || string.IsNullOrWhiteSpace(parts[3])) return false;
+
+            result = new SchoolClass(parts[0], parts[1], grade, parts[3]);
+            return true;
+        }
+    }
+}
+
+===== FILE: ScoreRecord.cs =====
+
+using System;
+using System.Globalization;
+
+namespace StorybookSpellingApp
+{
+    public class ScoreRecord
+    {
+        public string StudentName { get; private set; }
+        public int GradeLevel { get; private set; }
+        public string Difficulty { get; private set; }
+        public int Score { get; private set; }
+        public int Total { get; private set; }
+        public int Errors { get; private set; }
+        public int MissedAfterHint { get; private set; }
+        public int NeededHint { get { return Errors - MissedAfterHint; } }
+        public double Percentage { get; private set; }
+        public DateTime Timestamp { get; private set; }
+
+        public ScoreRecord(string studentName, int gradeLevel, string difficulty, int score, int total,
+                    int errors, double percentage, int missedAfterHint = 0)
+        {
+            if (total <= 0) throw new ArgumentException("Total questions must be greater than zero.", nameof(total));
+
+            StudentName = studentName ?? "";
+            GradeLevel = gradeLevel;
+            Difficulty = difficulty ?? "Easy";
+            Score = score;
+            Total = total;
+            Errors = errors;
+            Percentage = percentage;
+            MissedAfterHint = missedAfterHint;
+            Timestamp = DateTime.Now;
+        }
+
+        // Converts the record into a culture-invariant delimited string line for text file storage
+        public string ToFileLine()
+        {
+            return $"{Timestamp.ToString("o", CultureInfo.InvariantCulture)}|{StudentName}|{GradeLevel}|{Difficulty}|{Score.ToString(CultureInfo.InvariantCulture)}|{Total.ToString(CultureInfo.InvariantCulture)}|{Errors.ToString(CultureInfo.InvariantCulture)}|{Percentage.ToString(CultureInfo.InvariantCulture)}|{MissedAfterHint.ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        // TryParse method with invariant parsing to prevent regional formatting crashes
+        public static bool TryParse(string line, out ScoreRecord record)
+        {
+            record = null;
+            if (string.IsNullOrWhiteSpace(line)) return false;
+
+            var parts = line.Split('|');
+            if (parts.Length < 8) return false;
+
+            if (DateTime.TryParse(parts[0], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime timestamp) &&
+                int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int gradeLevel) &&
+                int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int score) &&
+                int.TryParse(parts[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out int total) &&
+                int.TryParse(parts[6], NumberStyles.Integer, CultureInfo.InvariantCulture, out int errors) &&
+                double.TryParse(parts[7], NumberStyles.Float, CultureInfo.InvariantCulture, out double percentage))
+            {
+                if (total <= 0) return false;
+
+                int missed = 0;
+                if (parts.Length >= 9)
+                    int.TryParse(parts[8], NumberStyles.Integer, CultureInfo.InvariantCulture, out missed);
+
+                record = new ScoreRecord(parts[1], gradeLevel, parts[3], score, total, errors, percentage, missed)
+                {
+                    Timestamp = timestamp
+                };
+                return true;
+            }
+            return false;
+        }
+    }
+}
+
+
+
+===== FILE: Story.cs =====
+
+using System;
+using System.Globalization;
+
+namespace StorybookSpellingApp
+{
+    public class Story
+    {
+        public string Title { get; private set; }
+        public string Content { get; private set; }
+        public int GradeLevel { get; private set; }
+        public string Difficulty { get; private set; }
+
+        public DateTime DateAdded { get; private set; }
+
+        public Story(string title, string content, int gradeLevel, string difficulty, DateTime? dateAdded = null)
+        {
+            title = (title ?? "").Trim();
+            content = (content ?? "").Trim();
+
+            if (string.IsNullOrWhiteSpace(title) || title.Length > 100 || title.Contains("|"))
+                throw new ArgumentException("Invalid story title. Cannot be empty, exceed 100 characters, or contain '|'.");
+
+            if (string.IsNullOrWhiteSpace(content) || content.Length > 5000 || content.Contains("|"))
+                throw new ArgumentException("Invalid story content. Cannot be empty, exceed 5000 characters, or contain '|'.");
+
+            Title = title;
+            Content = content;
+            GradeLevel = gradeLevel;
+            Difficulty = VocabularyWord.NormalizeTier(difficulty);
+            DateAdded = (dateAdded ?? DateTime.Now).Date;
+        }
+
+        public string ToFileLine()
+        {
+            string safeContent = Content.Replace("\r\n", "\\n").Replace("\n", "\\n");
+            return $"{Title}|{safeContent}|{GradeLevel}|{Difficulty}|{DateAdded.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}";
+        }
+
+        public static bool TryParse(string line, out Story result)
+        {
+            result = null;
+            if (string.IsNullOrWhiteSpace(line)) return false;
+
+            string[] parts = line.Split('|');
+            if (parts.Length < 4) return false;
+
+            string title = parts[0];
+            string content = parts[1].Replace("\\n", "\n");
+            if (!int.TryParse(parts[2], out int grade)) return false;
+            string difficulty = parts[3];
+
+            DateTime? added = null;
+            if (parts.Length >= 5 &&
+                DateTime.TryParseExact(parts[4].Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime d))
+            {
+                added = d;
+            }
+
+            try
+            {
+                result = new Story(title, content, grade, difficulty, added);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+}
+
+
+===== FILE: StorybookSpellingApp01.csproj =====
+
+	<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Spectre.Console" Version="0.57.2" />
+  </ItemGroup>
+
+</Project>
+
+
+===== FILE: StudentPortal.cs =====
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Spectre.Console;
+
+namespace StorybookSpellingApp
+{
+    public class StudentPortal : Portal, IQuizTaker
+    {
+        private readonly Student _student;
+
+        public StudentPortal(Student student) : base(student)
+        {
+            _student = student;
+        }
+
+
+        public override void ShowMenu()
+        {
+            string[] items = { "Start Spelling Quiz", "Read Storybooks (Categorical)",
+                       "View Vocabulary Words", "View My Quiz History", "Logout" };
+
+            bool logout = false;
+            while (!logout)
+            {
+                AnsiConsole.Clear();
+
+                int pick = MenuBox.Show("Choose an action", items, null,
+                    $"Welcome, {InputHelper.Esc(_student.Username)}",
+                    $"[bold]STUDENT PORTAL - GRADE {_student.GradeLevel}[/]\n{GetTeacherInfo()}");
+
+                switch (pick)
+                {
+                    case 0: RunQuiz(); break;
+                    case 1: if (RequireTeacher()) ReadStoriesMenu(); break;
+                    case 2: if (RequireTeacher()) ViewVocabularyMenu(); break;
+                    case 3: ViewHistory(); break;
+                    default: AnsiConsole.Clear(); logout = true; break;
+                }
+            }
+        }
+
+        /// <summary>Reloads the student so a new teacher assignment shows up without logging out again.</summary>
+        private string GetTeacherInfo()
+        {
+            Student fresh = FileManager.LoadUsers().OfType<Student>()
+                .FirstOrDefault(s => s.Username.Equals(_student.Username, StringComparison.OrdinalIgnoreCase)) ?? _student;
+
+            if (string.IsNullOrWhiteSpace(fresh.TeacherName) ||
+                fresh.TeacherName.Equals("Unassigned", StringComparison.OrdinalIgnoreCase))
+            {
+                return "[yellow]Teacher: not assigned yet[/]";
+            }
+
+            SchoolClass cls = FileManager.FindClassByCode(fresh.ClassCode);
+            string classPart = cls != null ? $" | Class: {InputHelper.Esc(cls.ClassName)}" : "";
+            return $"[teal]Teacher: {InputHelper.Esc(fresh.TeacherName)}{classPart}[/]";
+        }
+
+        /// <summary>Returns true if the student has a teacher. Otherwise shows a waiting screen.</summary>
+        private bool RequireTeacher()
+        {
+            Student fresh = FileManager.LoadUsers().OfType<Student>()
+                .FirstOrDefault(s => s.Username.Equals(_student.Username, StringComparison.OrdinalIgnoreCase)) ?? _student;
+
+            if (fresh.IsAssigned) return true;
+
+            AnsiConsole.Clear();
+            Ui.Banner("Waiting for your teacher");
+            Ui.Note("You are not in a class yet.\n[grey]Stories, vocabulary words and quizzes unlock when your teacher adds you to the class.[/]");
+            Ui.Pause("Press Enter to go back...");
+            return false;
+        }
+
+        public void RunQuiz()
+        {
+            if (!RequireTeacher()) return;
+            AnsiConsole.Clear();
+
+            string tier = Ui.ChooseTier("Select difficulty tier", "Quiz Setup",
+                $"[bold]SPELLING QUIZ - GRADE {_student.GradeLevel}[/]\n[grey]Select your difficulty category[/]",
+                "Back to Menu");
+            if (tier == null) return;
+
+            QuizSession session = new QuizSession(_student.Username, _student.GradeLevel, tier);
+            session.Run();
+        }
+
+        public void ViewHistory()
+        {
+            AnsiConsole.Clear();
+            Ui.Banner($"Quiz history for {_student.Username}");
+
+            List<ScoreRecord> records = FileManager.LoadScores(_student.Username);
+
+            if (records.Count == 0)
+            {
+                Ui.Note("You haven't completed any spelling quizzes yet. Try taking one!");
+            }
+            else
+            {
+                var ordered = records.OrderBy(x => x.Timestamp).ToList();
+
+                var table = Ui.NewTable("Date & Time", "Tier", "Score", "Percent");
+
+                foreach (ScoreRecord r in ordered)
+                {
+                    table.AddRow(
+                        r.Timestamp.ToString("yyyy-MM-dd HH:mm"),
+                        Ui.TierMarkup(r.Difficulty),
+                        $"{r.Score}/{r.Total}",
+                        $"{r.Percentage:0}%");
+                }
+
+                Ui.ShowTable(table);
+
+                // Bar chart of the most recent 5 quizzes
+                var last5 = ordered.Skip(System.Math.Max(0, ordered.Count - 5)).ToList();
+                ChartHelper.ShowProgressChart(
+                    "Your Last Quizzes",
+                    last5.Select((r, i) => ($"Quiz {i + 1} - {r.Difficulty}", r.Percentage)).ToList());
+            }
+            InputHelper.Pause("Press Enter to return to the Student Portal...");
+        }
+
+        // ==========================================
+        // STORY READING (CATEGORICAL)
+        // ==========================================
+        private void ReadStoriesMenu()
+        {
+            while (true)
+            {
+                AnsiConsole.Clear();
+
+                List<Story> allStories = FileManager.LoadStories()
+                    .Where(s => s.GradeLevel == _student.GradeLevel)
+                    .ToList();
+
+                int easyCount = allStories.Count(s => s.Difficulty.Equals("Easy", StringComparison.OrdinalIgnoreCase));
+                int medCount = allStories.Count(s => s.Difficulty.Equals("Medium", StringComparison.OrdinalIgnoreCase));
+                int diffCount = allStories.Count(s => s.Difficulty.Equals("Difficult", StringComparison.OrdinalIgnoreCase));
+
+                string tier = Ui.ChooseTier("Select difficulty tier to read stories",
+                    $"Welcome, {_student.Username}",
+                    $"[bold]STORIES - GRADE {_student.GradeLevel}[/]\n[grey]Easy: {easyCount} | Medium: {medCount} | Difficult: {diffCount}[/]");
+
+                if (tier == null) return;
+
+                List<Story> stories = allStories
+                    .Where(s => s.Difficulty.Equals(tier, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (stories.Count == 0)
+                {
+                    AnsiConsole.Clear();
+                    Ui.Banner($"{tier} stories (Grade {_student.GradeLevel})");
+                    Ui.Note($"No {tier.ToLower()} stories found for Grade {_student.GradeLevel} yet. Ask your teacher to add some!");
+                    InputHelper.Pause("Press Enter to return...");
+                    continue;
+                }
+
+                var storyChoices = new List<string>();
+                for (int i = 0; i < stories.Count; i++)
+                {
+                    storyChoices.Add($"{i + 1}. {stories[i].Title}");
+                }
+                storyChoices.Add("Back");
+
+                AnsiConsole.Clear();
+                int selectedIndex = Ui.Choose("Select a story to read", storyChoices,
+                    $"{tier} stories", $"[bold]GRADE {_student.GradeLevel}[/]");
+
+                if (selectedIndex < 0 || selectedIndex >= stories.Count) continue;
+
+                Story chosenStory = stories[selectedIndex];
+                AnsiConsole.Clear();
+                Ui.Banner(chosenStory.Title, $"Grade {chosenStory.GradeLevel} - {chosenStory.Difficulty} Tier");
+                Ui.TextBox("Story", chosenStory.Content);
+
+                InputHelper.Pause("Press Enter to finish reading...");
+            }
+        }
+
+        // ==========================================
+        // VOCABULARY VIEWING (CATEGORICAL)
+        // ==========================================
+        private void ViewVocabularyMenu()
+        {
+            while (true)
+            {
+                AnsiConsole.Clear();
+
+                List<VocabularyWord> allWords = FileManager.LoadVocabulary()
+                    .Where(w => w.GradeLevel == _student.GradeLevel)
+                    .ToList();
+
+                int easyCount = allWords.Count(w => w.Difficulty.Equals("Easy", StringComparison.OrdinalIgnoreCase));
+                int medCount = allWords.Count(w => w.Difficulty.Equals("Medium", StringComparison.OrdinalIgnoreCase));
+                int diffCount = allWords.Count(w => w.Difficulty.Equals("Difficult", StringComparison.OrdinalIgnoreCase));
+
+                string tier = Ui.ChooseTier("Select difficulty tier for vocabulary words",
+                    $"Welcome, {_student.Username}",
+                    $"[bold]VOCABULARY - GRADE {_student.GradeLevel}[/]\n[grey]Easy: {easyCount} | Medium: {medCount} | Difficult: {diffCount}[/]");
+
+                if (tier == null) return;
+
+                AnsiConsole.Clear();
+                Ui.Banner($"{tier} vocabulary (Grade {_student.GradeLevel})");
+
+                List<VocabularyWord> tierWords = allWords
+                    .Where(w => w.Difficulty.Equals(tier, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (tierWords.Count == 0)
+                {
+                    Ui.Note($"No {tier.ToLower()} vocabulary words found for Grade {_student.GradeLevel} yet.");
+                }
+                else
+                {
+                    var table = Ui.NewTable("No.", "Word", "Definition / Clue", "Difficulty");
+
+                    for (int i = 0; i < tierWords.Count; i++)
+                    {
+                        table.AddRow(
+                            (i + 1).ToString(),
+                            $"[bold]{InputHelper.Esc(tierWords[i].Word)}[/]",
+                            InputHelper.Esc(tierWords[i].Definition),
+                            Ui.TierMarkup(tierWords[i].Difficulty)
+                        );
+                    }
+
+                    Ui.ShowTable(table);
+                }
+
+                InputHelper.Pause("Press Enter to return...");
+            }
+        }
+    }
+}
+
+===== FILE: TeacherPortal.cs =====
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Spectre.Console;
+
+namespace StorybookSpellingApp
+{
+    /// <summary>Teacher/Admin menu: manage vocabulary, review scores, class roster, and reading stories with strict grade isolation.</summary>
+    public class TeacherPortal : Portal, IVocabularyManager, IReportViewer
+    {
+        private readonly Teacher _teacher;
+
+        public TeacherPortal(Teacher teacher) : base(teacher)
+        {
+            _teacher = teacher;
+        }
+
+        public override void ShowMenu()
+        {
+            string[] items =
+            {
+                "Add New Storybook Word & Definition",
+                "View All Vocabulary Words",
+                "Edit a Vocabulary Word",
+                "Delete a Vocabulary Word",
+                "View All Quiz Score Logs",
+                "View Student Progress Summary",
+                $"My Classes (Create / Manage) - Grade {_teacher.GradeLevel}",
+                "Manage Reading Stories (Categorical)",
+                "Export Reports (Tier/Class Reports)",
+                "Delete My Account",
+                "Logout"
+            };
+
+            bool logout = false;
+            while (!logout)
+            {
+                AnsiConsole.Clear();
+
+                int pick = MenuBox.Show("Choose an action", items, null,
+                    $"Logged in as: {InputHelper.Esc(_teacher.Username)}",
+                    $"[bold]TEACHER / ADMIN PORTAL - GRADE {_teacher.GradeLevel}[/]");
+
+                switch (pick)
+                {
+                    case 0: AddWord(); break;
+                    case 1: ViewWords(); break;
+                    case 2: EditWord(); break;
+                    case 3: DeleteWord(); break;
+                    case 4: ViewAllScores(); break;
+                    case 5: ViewProgressSummary(); break;
+                    case 6: ManageMyClass(); break;
+                    case 7: ManageStoriesMenu(); break;
+                    case 8: ExportReportsMenu(); break;
+                    case 9: if (DeleteMyAccount()) logout = true; break;
+                    default: AnsiConsole.Clear(); logout = true; break;
+                }
+            }
+        }
+
+        // ==========================================
+        // VOCABULARY MANAGEMENT (IVocabularyManager)
+        // ==========================================
+
+        public void AddWord()
+        {
+            const string Title = "Add new storybook word";
+
+            while (true)
+            {
+                string word = Ui.Ask(Title, "Story / word", "2-30 letters only", maxLength: 30);
+                if (InputHelper.IsBack(word)) return;
+
+                if (!InputHelper.IsValidWord(word))
+                {
+                    AnsiConsole.Clear();
+                    Ui.Banner(Title);
+                    InputHelper.ShowError("A word must be 2-30 letters only.");
+                    InputHelper.Pause("Press Enter to continue...");
+                    continue;
+                }
+
+                int gradeLevel = _teacher.GradeLevel;
+                List<VocabularyWord> words = FileManager.LoadVocabulary();
+
+                bool duplicate = words.Any(w => w.GradeLevel == gradeLevel &&
+                                               w.Word.Equals(word, StringComparison.OrdinalIgnoreCase));
+                if (duplicate)
+                {
+                    AnsiConsole.Clear();
+                    Ui.Banner(Title);
+                    InputHelper.ShowError($"'{word.ToUpper()}' already exists for Grade {gradeLevel}.");
+                    InputHelper.Pause("Press Enter to continue...");
+                    continue;
+                }
+
+                string definition = Ui.Ask(Title, "Definition or story clue",
+                    "Up to 200 characters, no | symbol",
+                    context: $"Word: [bold]{InputHelper.Esc(word)}[/]",
+                    maxLength: 200);
+                if (InputHelper.IsBack(definition)) return;
+
+                if (!InputHelper.IsValidDefinition(definition))
+                {
+                    AnsiConsole.Clear();
+                    Ui.Banner(Title);
+                    InputHelper.ShowError("Definition cannot be over 200 characters or contain the '|' symbol.");
+                    InputHelper.Pause("Press Enter to continue...");
+                    continue;
+                }
+
+                AnsiConsole.Clear();
+                string difficulty = Ui.ChooseTier("Select difficulty level", Title,
+                    $"Word: [bold]{InputHelper.Esc(word)}[/]\n[grey]{InputHelper.Esc(definition)}[/]");
+
+                if (difficulty == null) return;
+
+                VocabularyWord newItem = new VocabularyWord(word, definition, gradeLevel, difficulty);
+                words.Add(newItem);
+
+                AnsiConsole.Clear();
+                Ui.Banner(Title);
+                if (FileManager.SaveVocabulary(words))
+                {
+                    Ui.Success($"Word '{InputHelper.Esc(word)}' added successfully for Grade {gradeLevel} ({difficulty} tier)!");
+                }
+                else
+                {
+                    Ui.Error("Failed to save word.");
+                }
+
+                AnsiConsole.WriteLine();
+                if (!InputHelper.ConfirmYesNo("Add another word?"))
+                {
+                    break;
+                }
+            }
+        }
+
+        public void ViewWords()
+        {
+            AnsiConsole.Clear();
+            List<VocabularyWord> words = FileManager.LoadVocabulary()
+                .Where(w => w.GradeLevel == _teacher.GradeLevel)
+                .ToList();
+
+            int easyCount = words.Count(w => w.Difficulty.Equals("Easy", StringComparison.OrdinalIgnoreCase));
+            int medCount = words.Count(w => w.Difficulty.Equals("Medium", StringComparison.OrdinalIgnoreCase));
+            int diffCount = words.Count(w => w.Difficulty.Equals("Difficult", StringComparison.OrdinalIgnoreCase));
+
+            Ui.Banner($"Current storybook vocabulary list (Grade {_teacher.GradeLevel})",
+                $"Easy: {easyCount} | Medium: {medCount} | Difficult: {diffCount}");
+
+            var sortedWords = words.OrderBy(w => Array.IndexOf(VocabularyWord.Tiers, w.Difficulty)).ToList();
+
+            PrintWords(sortedWords);
+
+            ChartHelper.ShowTierBreakdown("Words per Difficulty Tier", easyCount, medCount, diffCount);
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        private static void PrintWords(List<VocabularyWord> words)
+        {
+            if (words.Count == 0)
+            {
+                Ui.Note("No words found in the system for this grade.");
+                AnsiConsole.WriteLine();
+                return;
+            }
+
+            // NewTable automatically cycles through distinct bright colors for each column header
+            var table = Ui.NewTable("No.", "Word", "Hint / Definition", "Difficulty", "Date Added");
+
+            for (int i = 0; i < words.Count; i++)
+            {
+                table.AddRow(
+                    (i + 1).ToString(),
+                    InputHelper.Esc(words[i].Word),
+                    InputHelper.Esc(words[i].Definition),
+                    Ui.TierMarkup(words[i].Difficulty),
+                    words[i].DateAdded.ToString("yyyy-MM-dd"));
+            }
+
+            Ui.ShowTable(table);
+        }
+
+        /// <summary>Asks for a word number below the table. Returns the 0-based index, or -1 to cancel.</summary>
+        private static int PickWordIndex(List<VocabularyWord> words, string action)
+        {
+            string message = null;
+            while (true)
+            {
+                string input = Ui.Ask($"Select a word to {action}", "Word number",
+                    $"Enter 1 to {words.Count}. Type 0 or B to cancel.",
+                    message, maxLength: 6, clear: false);
+
+                if (InputHelper.IsBack(input)) return -1;
+
+                if (int.TryParse(input, out int number) && number >= 0 && number <= words.Count)
+                {
+                    return number == 0 ? -1 : number - 1;
+                }
+
+                message = $"Invalid number. Please enter 0 to {words.Count}.";
+            }
+        }
+
+        public void EditWord()
+        {
+            AnsiConsole.Clear();
+            Ui.Banner("Edit a vocabulary word");
+
+            List<VocabularyWord> words = FileManager.LoadVocabulary();
+            List<VocabularyWord> gradeWords = words.Where(w => w.GradeLevel == _teacher.GradeLevel).ToList();
+
+            if (gradeWords.Count == 0)
+            {
+                Ui.Note("No words to edit for this grade.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            PrintWords(gradeWords);
+            int index = PickWordIndex(gradeWords, "edit");
+            if (index < 0) return;
+
+            VocabularyWord target = gradeWords[index];
+            string current = $"Editing: [bold]{InputHelper.Esc(target.Word)}[/] - {InputHelper.Esc(target.Definition)}";
+
+            string newWord = Ui.Ask("Edit a vocabulary word", "New word",
+                "Press Enter to keep the current word",
+                context: current, maxLength: 30, allowEmpty: true);
+            if (InputHelper.IsBack(newWord)) return;
+            if (string.IsNullOrEmpty(newWord)) newWord = target.Word;
+
+            if (!InputHelper.IsValidWord(newWord))
+            {
+                AnsiConsole.Clear();
+                InputHelper.ShowError("A word must be 2-30 letters only.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+            bool duplicate = gradeWords.Any(w => !ReferenceEquals(w, target) &&
+                                           w.Word.Equals(newWord, StringComparison.OrdinalIgnoreCase));
+            if (duplicate)
+            {
+                AnsiConsole.Clear();
+                InputHelper.ShowError($"'{newWord.ToUpper()}' already exists in this grade's list.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            string newDef = Ui.Ask("Edit a vocabulary word", "New definition",
+                "Press Enter to keep the current definition",
+                context: current + $"\nNew word: [bold]{InputHelper.Esc(newWord)}[/]",
+                maxLength: 200, allowEmpty: true);
+            if (InputHelper.IsBack(newDef)) return;
+            if (string.IsNullOrEmpty(newDef)) newDef = target.Definition;
+
+            if (!InputHelper.IsValidDefinition(newDef))
+            {
+                AnsiConsole.Clear();
+                InputHelper.ShowError("Definition cannot be over 200 characters or contain the '|' symbol.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            AnsiConsole.Clear();
+            string[] diffItems = { $"Keep current ({target.Difficulty})", "Easy", "Medium", "Difficult" };
+            int diffPick = Ui.Choose("Select difficulty", diffItems, "Edit a vocabulary word",
+                $"Current difficulty: [bold]{InputHelper.Esc(target.Difficulty)}[/]");
+            string newDiff = diffPick == 0 ? target.Difficulty : diffItems[diffPick];
+
+            target.Update(newWord, newDef, newDiff);
+            AnsiConsole.Clear();
+            Ui.Banner("Edit a vocabulary word");
+            if (FileManager.SaveVocabulary(words))
+            {
+                Ui.Success("Word updated successfully!");
+            }
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        public void DeleteWord()
+        {
+            AnsiConsole.Clear();
+            Ui.Banner("Delete a vocabulary word");
+
+            List<VocabularyWord> words = FileManager.LoadVocabulary();
+            List<VocabularyWord> gradeWords = words.Where(w => w.GradeLevel == _teacher.GradeLevel).ToList();
+
+            if (gradeWords.Count == 0)
+            {
+                Ui.Note("No words to delete for this grade.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            PrintWords(gradeWords);
+            int index = PickWordIndex(gradeWords, "delete");
+            if (index < 0) return;
+
+            VocabularyWord target = gradeWords[index];
+            AnsiConsole.Clear();
+            Ui.Banner("Delete a vocabulary word");
+            if (InputHelper.ConfirmYesNo($"Really delete '{target.Word}'?"))
+            {
+                string removed = target.Word;
+                words.Remove(target);
+                AnsiConsole.Clear();
+                Ui.Banner("Delete a vocabulary word");
+                if (FileManager.SaveVocabulary(words))
+                {
+                    Ui.Success($"'{InputHelper.Esc(removed)}' was deleted.");
+                }
+            }
+            else
+            {
+                AnsiConsole.Clear();
+                Ui.Banner("Delete a vocabulary word");
+                Ui.Note("Delete cancelled.");
+            }
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        // ==========================================
+        // REPORTS (IReportViewer) & TIER/CLASS REPORTS
+        // ==========================================
+        public void ViewAllScores()
+        {
+            AnsiConsole.Clear();
+            Ui.Banner($"Quiz score logs (Grade {_teacher.GradeLevel})");
+
+            List<ScoreRecord> records = FileManager.LoadScores();
+            var gradeStudentNames = FileManager.LoadStudentsOfTeacher(_teacher.Username)
+                .Select(s => s.Username)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var gradeRecords = records.Where(r => gradeStudentNames.Contains(r.StudentName)).ToList();
+
+            if (gradeRecords.Count == 0)
+            {
+                Ui.Note("No quiz history recorded yet for your class.");
+            }
+            else
+            {
+                var table = Ui.NewTable("Date & Time", "Student", "Tier", "Score", "Needed Hint", "Missed", "Percent");
+
+                foreach (ScoreRecord r in gradeRecords.OrderBy(x => x.Timestamp))
+                {
+                    table.AddRow(
+                        r.Timestamp.ToString("yyyy-MM-dd HH:mm"),
+                        InputHelper.Esc(r.StudentName),
+                        Ui.TierMarkup(r.Difficulty),
+                        $"{r.Score}/{r.Total}",
+                        r.NeededHint.ToString(),
+                        r.MissedAfterHint.ToString(),
+                        $"{r.Percentage:0}%");
+                }
+
+                Ui.ShowTable(table);
+            }
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        public void ViewProgressSummary()
+        {
+            AnsiConsole.Clear();
+            Ui.Banner($"Student progress summary (Grade {_teacher.GradeLevel})");
+
+            List<ScoreRecord> records = FileManager.LoadScores();
+            var gradeStudentNames = FileManager.LoadStudentsOfTeacher(_teacher.Username)
+             .Select(s => s.Username)
+             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var gradeRecords = records.Where(r => gradeStudentNames.Contains(r.StudentName)).ToList();
+
+            if (gradeRecords.Count == 0)
+            {
+                Ui.Note("No quiz history recorded yet for your class.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            var table = Ui.NewTable("Student", "Quizzes", "Best Score", "Overall Progress");
+
+            foreach (var group in gradeRecords.GroupBy(r => r.StudentName).OrderBy(g => g.Key))
+            {
+                int quizzes = group.Count();
+                double best = group.Max(r => r.Percentage);
+                double overall = (double)group.Sum(r => r.Score) / group.Sum(r => r.Total) * 100;
+
+                table.AddRow(
+                    InputHelper.Esc(group.Key),
+                    quizzes.ToString(),
+                    $"{best:0}%",
+                    $"{overall:0}%");
+            }
+
+            Ui.ShowTable(table);
+
+            ChartHelper.ShowClassChart("Overall Progress by Student",
+                gradeRecords.GroupBy(r => r.StudentName)
+                    .Select(g => (g.Key, (double)g.Sum(r => r.Score) / g.Sum(r => r.Total) * 100))
+                    .ToList());
+
+            if (InputHelper.ConfirmYesNo("View a student's detailed quiz history?"))
+            {
+                ShowStudentHistory(gradeRecords);
+            }
+        }
+
+        /// <summary>Lets the teacher pick a student and see that student's quiz table and chart.</summary>
+        private void ShowStudentHistory(List<ScoreRecord> gradeRecords)
+        {
+            var names = gradeRecords
+                .Select(r => r.StudentName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(n => n)
+                .ToList();
+
+            while (true)
+            {
+                AnsiConsole.Clear();
+
+                var choices = new List<string>(names);
+                choices.Add("Back");
+
+                int pick = Ui.Choose("Select a student", choices,
+                    "Quiz history", $"[bold]GRADE {_teacher.GradeLevel}[/]");
+
+                if (pick < 0 || pick >= names.Count) return;
+                string picked = names[pick];
+
+                var mine = gradeRecords
+                    .Where(r => r.StudentName.Equals(picked, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(r => r.Timestamp)
+                    .ToList();
+
+                AnsiConsole.Clear();
+                Ui.Banner($"Quiz history for {picked}");
+
+                var table = Ui.NewTable("Date & Time", "Tier", "Score", "Percent");
+
+                foreach (ScoreRecord r in mine)
+                {
+                    table.AddRow(
+                        r.Timestamp.ToString("yyyy-MM-dd HH:mm"),
+                        r.Difficulty,
+                        $"{r.Score}/{r.Total}",
+                        $"{r.Percentage:0}%");
+                }
+
+                Ui.ShowTable(table);
+
+                // Chart of the 5 most recent quizzes, numbered by their place in the full history
+                int start = System.Math.Max(0, mine.Count - 5);
+                var last5 = mine.Skip(start).ToList();
+
+                ChartHelper.ShowProgressChart(
+                    $"Last {last5.Count} Quiz{(last5.Count == 1 ? "" : "zes")}",
+                    last5.Select((r, i) => ($"Quiz {start + i + 1} - {r.Difficulty}", r.Percentage)).ToList());
+
+                InputHelper.Pause("Press Enter to choose another student...");
+            }
+        }
+
+
+        // ==========================================
+        // EXPORT REPORTS (with per-class selection)
+        // ==========================================
+
+        /// <summary>
+        /// Asks which class to export when the teacher has more than one.
+        /// Returns false if the teacher chose Back. cls is null for "All classes".
+        /// With 0 classes there is nothing to choose; with 1 class it is selected automatically.
+        /// </summary>
+        private bool ChooseExportClass(out SchoolClass cls)
+        {
+            cls = null;
+
+            List<SchoolClass> classes = FileManager.LoadClasses()
+                .Where(c => c.TeacherUsername.Equals(_teacher.Username, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(c => c.ClassName)
+                .ToList();
+
+            if (classes.Count == 0) return true;                     // nothing to pick
+            if (classes.Count == 1) { cls = classes[0]; return true; }
+
+            var labels = classes
+                .Select(c => $"{c.ClassName} ({GetRoster(c).Count} students)")
+                .ToList();
+            labels.Add("All My Classes (combined)");
+            labels.Add("Back");
+
+            AnsiConsole.Clear();
+            int pick = Ui.Choose("Which class do you want to export?", labels,
+                "Export reports", $"[bold]GRADE {_teacher.GradeLevel}[/]");
+
+            if (pick < 0 || pick == labels.Count - 1) return false;  // Back
+            if (pick < classes.Count) cls = classes[pick];           // otherwise "All" -> cls stays null
+            return true;
+        }
+
+        private void ExportReportsMenu()
+        {
+            string[] items =
+            {
+                "Export Complete Class Report",
+                "Export Report by Difficulty Tier (Easy / Medium / Difficult)",
+                "Back"
+            };
+
+            while (true)
+            {
+                AnsiConsole.Clear();
+
+                int pick = Ui.Choose("Select report export option", items,
+                    "Export reports", $"[bold]GRADE {_teacher.GradeLevel}[/]");
+
+                if (pick == 0)
+                {
+                    if (!ChooseExportClass(out SchoolClass cls)) continue;
+
+                    string exportedPath = ReportExporter.ExportClassReport(_teacher.GradeLevel, _teacher.Username, cls);
+                    if (!string.IsNullOrEmpty(exportedPath))
+                    {
+                        AnsiConsole.Clear();
+                        Ui.Banner("Export reports");
+                        string what = cls == null ? "Complete class report" : $"Class report for {InputHelper.Esc(cls.ClassName)}";
+                        Ui.Success($"{what} successfully saved to:\n{InputHelper.Esc(exportedPath)}");
+                        InputHelper.Pause("Press Enter to continue...");
+                    }
+                }
+                else if (pick == 1)
+                {
+                    if (!ChooseExportClass(out SchoolClass cls)) continue;
+
+                    AnsiConsole.Clear();
+                    string tier = Ui.ChooseTier("Select difficulty tier to export", "Export reports",
+                        $"[bold]GRADE {_teacher.GradeLevel}[/]");
+
+                    if (tier == null) continue;
+
+                    string exportedPath = ReportExporter.ExportTierReport(_teacher.GradeLevel, tier, _teacher.Username, cls);
+                    if (!string.IsNullOrEmpty(exportedPath))
+                    {
+                        AnsiConsole.Clear();
+                        Ui.Banner("Export reports");
+                        string what = cls == null ? $"{InputHelper.Esc(tier)} tier report" : $"{InputHelper.Esc(tier)} tier report for {InputHelper.Esc(cls.ClassName)}";
+                        Ui.Success($"{what} successfully saved to:\n{InputHelper.Esc(exportedPath)}");
+                        InputHelper.Pause("Press Enter to continue...");
+                    }
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+
+        // ==========================================
+        // DELETE MY ACCOUNT
+        // ==========================================
+        /// <summary>
+        /// Permanently deletes this teacher's account and classes.
+        /// Their students become unassigned (accounts and quiz history are kept).
+        /// Returns true if the account was deleted (the caller then logs out).
+        /// </summary>
+        private bool DeleteMyAccount()
+        {
+            const string Title = "Delete my account";
+
+            List<SchoolClass> myClasses = FileManager.LoadClasses()
+                .Where(c => c.TeacherUsername.Equals(_teacher.Username, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            List<Student> myStudents = FileManager.LoadStudentsOfTeacher(_teacher.Username);
+
+            AnsiConsole.Clear();
+            Ui.Banner(Title);
+            Ui.Note($"This will permanently delete the teacher account '{InputHelper.Esc(_teacher.Username)}'.\n" +
+                    $"- {myClasses.Count} class(es) will be deleted.\n" +
+                    $"- {myStudents.Count} student(s) will become unassigned (their accounts and quiz history are kept).\n" +
+                    "[grey]Vocabulary words and stories are shared by grade, so they are not deleted.[/]");
+
+            if (!InputHelper.ConfirmYesNo("Do you really want to delete your account? This cannot be undone."))
+            {
+                AnsiConsole.Clear();
+                Ui.Banner(Title);
+                Ui.Note("Delete cancelled.");
+                InputHelper.Pause("Press Enter to continue...");
+                return false;
+            }
+
+            if (!AuthService.ConfirmPassword(_teacher, "CONFIRM DELETE",
+                    "Enter your password to delete your account"))
+            {
+                AnsiConsole.Clear();
+                Ui.Banner(Title);
+                Ui.Note("Password not confirmed. Nothing was deleted.");
+                InputHelper.Pause("Press Enter to continue...");
+                return false;
+            }
+
+            AnsiConsole.Clear();
+            Ui.Banner(Title);
+
+            // 1. Unassign the students
+            foreach (Student s in myStudents) s.AssignTeacher("Unassigned", "");
+            bool ok = myStudents.Count == 0 || FileManager.UpdateUsers(myStudents);
+
+            // 2. Remove the teacher's classes
+            if (ok)
+            {
+                List<SchoolClass> all = FileManager.LoadClasses();
+                all.RemoveAll(c => c.TeacherUsername.Equals(_teacher.Username, StringComparison.OrdinalIgnoreCase));
+                ok = FileManager.SaveClasses(all);
+            }
+
+            // 3. Remove the account itself (last, so a failure above never leaves classes without a teacher)
+            if (ok) ok = FileManager.DeleteUsers(new User[] { _teacher });
+
+            if (!ok)
+            {
+                Ui.Error("Something went wrong while deleting your account.");
+                InputHelper.Pause("Press Enter to continue...");
+                return false;
+            }
+
+            Ui.Success("Your account has been deleted. Goodbye!");
+            InputHelper.Pause("Press Enter to continue...");
+            return true;
+        }
+
+        // ==========================================
+        // MY CLASS (CREATE, ENROLL, REMOVE)
+        // ==========================================
+        private List<Student> GetRoster(SchoolClass cls)
+        {
+            return FileManager.LoadUsers().OfType<Student>()
+                .Where(s => s.GradeLevel == _teacher.GradeLevel &&
+                            s.TeacherName.Trim().Equals(_teacher.Username.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                            s.ClassCode.Equals(cls.JoinCode, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        private void ManageMyClass()
+        {
+            while (true)
+            {
+                AnsiConsole.Clear();
+
+                List<SchoolClass> classes = FileManager.LoadClasses()
+                    .Where(c => c.TeacherUsername.Equals(_teacher.Username, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(c => c.ClassName)
+                    .ToList();
+
+                string info = classes.Count == 0
+                    ? $"[bold]MY CLASSES - GRADE {_teacher.GradeLevel}[/]\n[grey]You have no class yet.[/]"
+                    : $"[bold]MY CLASSES - GRADE {_teacher.GradeLevel}[/]";
+
+                var labels = classes
+                    .Select(c => $"{c.ClassName} ({GetRoster(c).Count} students)")
+                    .ToList();
+                labels.Add("Create a New Class");
+                labels.Add("Back");
+
+                int pick = Ui.Choose("Select a class to manage", labels, "My classes", info);
+
+                if (pick == labels.Count - 1) return;
+
+                if (pick == labels.Count - 2)
+                {
+                    CreateClass();
+                    continue;
+                }
+
+                if (pick >= 0 && pick < classes.Count) ManageOneClass(classes[pick]);
+            }
+        }
+
+        private void ManageOneClass(SchoolClass cls)
+        {
+            string[] items =
+            {
+                "View Class Roster",
+                "Add a Student to My Class",
+                "Add All Unassigned Students",
+                "Remove a Student from My Class",
+                "Delete This Class",
+                "Back"
+            };
+
+            while (true)
+            {
+                AnsiConsole.Clear();
+                List<Student> roster = GetRoster(cls);
+
+                int pick = Ui.Choose("What would you like to do?", items,
+                    $"My class: {cls.ClassName}",
+                    $"[bold]GRADE {cls.GradeLevel}[/]\n[grey]Students enrolled: {roster.Count}[/]");
+
+                if (pick == 0) ViewRoster(roster);
+                else if (pick == 1) AddStudentToClass(cls);
+                else if (pick == 2) AddAllStudents(cls);
+                else if (pick == 3) RemoveFromClass(roster);
+                else if (pick == 4)
+                {
+                    DeleteClass(cls);
+                    return; // Return to the main classes list after deletion
+                }
+                else return;
+            }
+        }
+
+        private void DeleteClass(SchoolClass cls)
+        {
+            AnsiConsole.Clear();
+            Ui.Banner("Delete class");
+
+            List<Student> roster = GetRoster(cls);
+
+            string warning = roster.Count > 0
+                ? $"Warning: '{cls.ClassName}' has {roster.Count} student(s) enrolled.\nDeleting this class will remove the class and unassign its students."
+                : $"Are you sure you want to delete class '{cls.ClassName}'?";
+
+            if (!InputHelper.ConfirmYesNo(warning))
+            {
+                Ui.Note("Class deletion cancelled.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            // Load all classes and remove the target class by its join code
+            List<SchoolClass> classes = FileManager.LoadClasses();
+            classes.RemoveAll(c => c.JoinCode.Equals(cls.JoinCode, StringComparison.OrdinalIgnoreCase));
+
+            if (!FileManager.SaveClasses(classes))
+            {
+                Ui.Error("Failed to update classes file.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            // Unassign students who were in this class
+            if (roster.Count > 0)
+            {
+                foreach (Student s in roster)
+                {
+                    s.AssignTeacher("Unassigned", "");
+                }
+                FileManager.UpdateUsers(roster);
+            }
+
+            Ui.Success($"Class '{InputHelper.Esc(cls.ClassName)}' has been successfully deleted!");
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        private void CreateClass()
+        {
+            string title = $"Create a class - Grade {_teacher.GradeLevel}";
+
+            string name = Ui.Ask(title, "Class name", "e.g. Sunflower. Type B to cancel.", maxLength: 30);
+            if (InputHelper.IsBack(name)) return;
+
+            if (!SchoolClass.IsValidName(name))
+            {
+                AnsiConsole.Clear();
+                Ui.Banner(title);
+                InputHelper.ShowError("Class name must be 1-30 characters and cannot contain '|'.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            List<SchoolClass> all = FileManager.LoadClasses();
+            if (all.Any(c => c.GradeLevel == _teacher.GradeLevel &&
+                             c.ClassName.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            {
+                AnsiConsole.Clear();
+                Ui.Banner(title);
+                InputHelper.ShowError("A class with that name already exists for this grade.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            bool firstClass = !all.Any(c => c.TeacherUsername.Equals(_teacher.Username, StringComparison.OrdinalIgnoreCase));
+
+            string code = SchoolClass.GenerateCode(_teacher.GradeLevel, all.Select(c => c.JoinCode));
+            SchoolClass cls = new SchoolClass(name, _teacher.Username, _teacher.GradeLevel, code);
+
+            AnsiConsole.Clear();
+            Ui.Banner(title);
+
+            if (!FileManager.SaveClass(cls))
+            {
+                Ui.Error("Failed to save the class.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            // Students assigned to this teacher before classes existed go into her first class
+            if (firstClass)
+            {
+                var legacy = FileManager.LoadUsers().OfType<Student>()
+                    .Where(s => s.GradeLevel == _teacher.GradeLevel &&
+                                s.TeacherName.Trim().Equals(_teacher.Username.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                                string.IsNullOrEmpty(s.ClassCode))
+                    .ToList();
+
+                foreach (Student s in legacy) s.AssignTeacher(_teacher.Username, code);
+                if (legacy.Count > 0) FileManager.UpdateUsers(legacy);
+            }
+
+            Ui.Success($"Class '{InputHelper.Esc(name)}' (Grade {_teacher.GradeLevel}) created!");
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        private void ViewRoster(List<Student> roster)
+        {
+            AnsiConsole.Clear();
+            Ui.Banner("Class roster");
+
+            if (roster.Count == 0)
+            {
+                Ui.Note("No students enrolled yet.");
+            }
+            else
+            {
+                var table = Ui.NewTable("Student", "Grade", "Parent");
+
+                foreach (Student s in roster.OrderBy(x => x.Username))
+                {
+                    table.AddRow(
+                        InputHelper.Esc(s.Username),
+                        s.GradeLevel.ToString(),
+                        s.ParentName.Length > 0 ? InputHelper.Esc(s.ParentName) : "[grey]not linked[/]");
+                }
+                Ui.ShowTable(table);
+            }
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        private void AddStudentToClass(SchoolClass cls)
+        {
+            var unassigned = FileManager.LoadUsers().OfType<Student>()
+                .Where(s => s.GradeLevel == _teacher.GradeLevel &&
+                            (string.IsNullOrWhiteSpace(s.TeacherName) ||
+                             s.TeacherName.Equals("Unassigned", StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(s => s.Username)
+                .ToList();
+
+            AnsiConsole.Clear();
+
+            if (unassigned.Count == 0)
+            {
+                Ui.Banner("Add a student to my class");
+                Ui.Note($"No unassigned Grade {_teacher.GradeLevel} students are available.\n[grey]Students must be registered by their parents first.[/]");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            var labels = unassigned
+                .Select(s => s.ParentName.Length > 0
+                    ? $"{s.Username} (Parent: {s.ParentName})"
+                    : s.Username)
+                .ToList();
+            labels.Add("Back");
+
+            int index = Ui.Choose($"Select a Grade {_teacher.GradeLevel} student", labels,
+                "Add a student to my class", $"[bold]{InputHelper.Esc(cls.ClassName)}[/]");
+
+            if (index < 0 || index >= unassigned.Count) return;
+
+            Student target = unassigned[index];
+            target.AssignTeacher(_teacher.Username, cls.JoinCode);
+
+            AnsiConsole.Clear();
+            Ui.Banner("Add a student to my class");
+            if (FileManager.UpdateUser(target))
+                Ui.Success($"{InputHelper.Esc(target.Username)} added to {InputHelper.Esc(cls.ClassName)}!");
+            else
+                Ui.Error("Failed to save the change.");
+
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        private void AddAllStudents(SchoolClass cls)
+        {
+            AnsiConsole.Clear();
+            Ui.Banner($"Add all students - Grade {_teacher.GradeLevel}");
+
+            var unassigned = FileManager.LoadUsers().OfType<Student>()
+                .Where(s => s.GradeLevel == _teacher.GradeLevel && !s.IsAssigned)
+                .OrderBy(s => s.Username)
+                .ToList();
+
+            if (unassigned.Count == 0)
+            {
+                Ui.Note($"No unassigned Grade {_teacher.GradeLevel} students are available.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            var table = Ui.NewTable("Student", "Parent");
+
+            foreach (Student s in unassigned)
+            {
+                table.AddRow(
+                    InputHelper.Esc(s.Username),
+                    s.ParentName.Length > 0 ? InputHelper.Esc(s.ParentName) : "[grey]-[/]");
+            }
+
+            Ui.ShowTable(table);
+
+            if (!InputHelper.ConfirmYesNo($"Add all {unassigned.Count} students to '{cls.ClassName}'?"))
+            {
+                AnsiConsole.Clear();
+                Ui.Banner($"Add all students - Grade {_teacher.GradeLevel}");
+                Ui.Note("Cancelled. No students were added.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            foreach (Student s in unassigned)
+            {
+                s.AssignTeacher(_teacher.Username, cls.JoinCode);
+            }
+
+            AnsiConsole.Clear();
+            Ui.Banner($"Add all students - Grade {_teacher.GradeLevel}");
+            if (FileManager.UpdateUsers(unassigned))
+                Ui.Success($"{unassigned.Count} students added to {InputHelper.Esc(cls.ClassName)}!");
+            else
+                Ui.Error("Failed to save the changes.");
+
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        private void RemoveFromClass(List<Student> roster)
+        {
+            AnsiConsole.Clear();
+
+            if (roster.Count == 0)
+            {
+                Ui.Banner("Remove a student");
+                Ui.Note("You have no students in your class to remove.");
+                InputHelper.Pause("Press Enter to continue...");
+                return;
+            }
+
+            var labels = roster.Select(s => s.Username).ToList();
+            labels.Add("Back");
+
+            int index = Ui.Choose("Select a student to remove", labels,
+                "Remove a student", $"[bold]GRADE {_teacher.GradeLevel}[/]");
+
+            if (index < 0 || index >= roster.Count) return;
+
+            Student target = roster[index];
+
+            AnsiConsole.Clear();
+            Ui.Banner("Remove a student");
+            if (InputHelper.ConfirmYesNo($"Remove '{target.Username}' from your class? (Their account and quiz history are kept)"))
+            {
+                target.AssignTeacher("Unassigned", "");
+                AnsiConsole.Clear();
+                Ui.Banner("Remove a student");
+                if (FileManager.UpdateUser(target))
+                    Ui.Success($"{InputHelper.Esc(target.Username)} removed from your class.");
+                else
+                    Ui.Error("Failed to update the student record.");
+            }
+            else
+            {
+                AnsiConsole.Clear();
+                Ui.Banner("Remove a student");
+                Ui.Note("Removal cancelled.");
+            }
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        // ==========================================
+        // STORY MANAGEMENT (CATEGORICAL)
+        // ==========================================
+        private void ManageStoriesMenu()
+        {
+            string[] items =
+            {
+                "View Stories by Difficulty",
+                "Add New Story by Difficulty",
+                "Back"
+            };
+
+            while (true)
+            {
+                AnsiConsole.Clear();
+
+                int pick = Ui.Choose("Choose a story action", items,
+                    "Story management", $"[bold]GRADE {_teacher.GradeLevel}[/]");
+
+                if (pick == 0) ViewStoriesCategorical();
+                else if (pick == 1) AddStoryCategorical();
+                else break;
+            }
+        }
+
+        private void ViewStoriesCategorical()
+        {
+            List<Story> allStories = FileManager.LoadStories()
+                .Where(s => s.GradeLevel == _teacher.GradeLevel)
+                .ToList();
+
+            int easyCount = allStories.Count(s => s.Difficulty.Equals("Easy", StringComparison.OrdinalIgnoreCase));
+            int medCount = allStories.Count(s => s.Difficulty.Equals("Medium", StringComparison.OrdinalIgnoreCase));
+            int diffCount = allStories.Count(s => s.Difficulty.Equals("Difficult", StringComparison.OrdinalIgnoreCase));
+
+            AnsiConsole.Clear();
+            string tier = Ui.ChooseTier("Select difficulty tier to view stories", "View stories",
+                $"[bold]GRADE {_teacher.GradeLevel}[/]\n[grey]Easy: {easyCount} | Medium: {medCount} | Difficult: {diffCount}[/]");
+
+            if (tier == null) return;
+
+            AnsiConsole.Clear();
+            Ui.Banner($"{tier} stories (Grade {_teacher.GradeLevel})");
+
+            List<Story> stories = allStories
+                .Where(s => s.Difficulty.Equals(tier, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (stories.Count == 0)
+            {
+                Ui.Note($"No {tier.ToLower()} stories found for Grade {_teacher.GradeLevel}.");
+            }
+            else
+            {
+                var table = Ui.NewTable("No.", "Story Title", "Preview");
+
+                for (int i = 0; i < stories.Count; i++)
+                {
+                    string preview = stories[i].Content.Length > 50
+                        ? stories[i].Content.Substring(0, 47) + "..."
+                        : stories[i].Content;
+
+                    table.AddRow((i + 1).ToString(), InputHelper.Esc(stories[i].Title), InputHelper.Esc(preview));
+                }
+
+                Ui.ShowTable(table);
+            }
+
+            InputHelper.Pause("Press Enter to continue...");
+        }
+
+        private void AddStoryCategorical()
+        {
+            while (true)
+            {
+                AnsiConsole.Clear();
+                string tier = Ui.ChooseTier("Select difficulty tier for the new story", "Add new story",
+                    $"[bold]GRADE {_teacher.GradeLevel}[/]");
+
+                if (tier == null) return;
+
+                string heading = $"Add {tier.ToLower()} story";
+
+                string title = Ui.Ask(heading, "Story title", "Up to 100 characters, no | symbol",
+                    context: $"[grey]Grade {_teacher.GradeLevel} - {tier} tier[/]", maxLength: 100);
+                if (InputHelper.IsBack(title) || string.IsNullOrWhiteSpace(title)) return;
+
+                if (title.Contains("|"))
+                {
+                    AnsiConsole.Clear();
+                    Ui.Banner(heading);
+                    InputHelper.ShowError("Story title cannot contain the '|' symbol.");
+                    InputHelper.Pause("Press Enter to continue...");
+                    continue;
+                }
+
+                List<Story> existingStories = FileManager.LoadStories();
+                if (existingStories.Any(s => s.GradeLevel == _teacher.GradeLevel &&
+                                           s.Difficulty.Equals(tier, StringComparison.OrdinalIgnoreCase) &&
+                                           s.Title.Equals(title, StringComparison.OrdinalIgnoreCase)))
+                {
+                    AnsiConsole.Clear();
+                    Ui.Banner(heading);
+                    InputHelper.ShowError($"A story titled '{title}' already exists for Grade {_teacher.GradeLevel} ({tier} tier).");
+                    InputHelper.Pause("Press Enter to continue...");
+                    continue;
+                }
+
+                string content = Ui.Ask(heading, "Story content / passage", "Up to 5000 characters, no | symbol",
+                    context: $"Title: [bold]{InputHelper.Esc(title)}[/]", maxLength: 5000);
+                if (InputHelper.IsBack(content) || string.IsNullOrWhiteSpace(content)) return;
+
+                AnsiConsole.Clear();
+                Ui.Banner(heading);
+
+                try
+                {
+                    Story newStory = new Story(title, content, _teacher.GradeLevel, tier);
+
+                    if (FileManager.SaveStory(newStory))
+                    {
+                        Ui.Success($"Story '{InputHelper.Esc(title)}' added successfully to Grade {_teacher.GradeLevel} ({tier} tier)!");
+                    }
+                    else
+                    {
+                        Ui.Error("Failed to save story.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    InputHelper.ShowError(ex.Message);
+                }
+
+                InputHelper.Pause("Press Enter to continue...");
+                break;
+            }
+        }
+    }
+}
+
+===== FILE: Ui.cs =====
+
+using Spectre.Console;
+using Spectre.Console.Rendering;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+
+namespace StorybookSpellingApp
+{
+    /// <summary>
+    /// Shared "boxes" for every screen: banners, message boxes, tables, tier menus
+    /// and the boxed typing field. No emojis or icons.
+    /// This is the only place the theme colors are defined: change DefaultPrimary / Accent
+    /// here to re-theme the whole app (Program, AuthService and MenuBox read from here).
+    /// </summary>
+    internal static class Ui
+    {
+        private const string DefaultPrimary = "teal";
+
+        /// <summary>Border color of the current screen. Changes per role while a portal is open.</summary>
+        public static string Primary { get; private set; } = DefaultPrimary;
+        public const string Accent = "yellow";
+
+        /// <summary>Picks the border color for a role. Student keeps the default color.</summary>
+        public static void SetTheme(string role)
+        {
+            switch (role)
+            {
+                case "Teacher": Primary = "dodgerblue1"; break;
+                case "Parent": Primary = "mediumpurple"; break;
+                default: Primary = DefaultPrimary; break;
+            }
+        }
+
+        public static void ResetTheme()
+        {
+            Primary = DefaultPrimary;
+        }
+
+        /// <summary>Color used for a difficulty tier everywhere: Easy green, Medium blue, Difficult red.</summary>
+        public static string TierColor(string tier)
+        {
+            if ("Easy".Equals(tier, StringComparison.OrdinalIgnoreCase)) return "green";
+            if ("Medium".Equals(tier, StringComparison.OrdinalIgnoreCase)) return "deepskyblue1";
+            return "red";
+        }
+
+        /// <summary>The tier name wrapped in its color markup, ready for a table cell.</summary>
+        public static string TierMarkup(string tier)
+        {
+            return $"[{TierColor(tier)}]{Markup.Escape(tier ?? "")}[/]";
+        }
+
+        private const int PillWidth = 40;
+
+        // ---------- Banners and message boxes ----------
+
+        /// <summary>A centered title box. Both texts are plain text (escaped for you).</summary>
+        public static void Banner(string title, string subtitle = null)
+        {
+            string text = $"[bold {Accent}]{Markup.Escape(title)}[/]";
+            if (!string.IsNullOrEmpty(subtitle))
+                text += $"\n[grey]{Markup.Escape(subtitle)}[/]";
+
+            AnsiConsole.Write(Align.Center(
+                new Panel(Align.Center(new Markup(text)))
+                    .Border(BoxBorder.Rounded)
+                    .BorderStyle(Style.Parse(Primary))
+                    .Padding(3, 0)));
+            AnsiConsole.WriteLine();
+        }
+
+        /// <summary>A centered box with a yellow header. body is Spectre markup: escape user text with InputHelper.Esc.</summary>
+        public static void Box(string header, string body)
+        {
+            AnsiConsole.Write(Align.Center(
+                new Panel(new Markup($"[{Accent}]{body}[/]"))
+                    .Header($"[bold {Accent}] {Markup.Escape(header)} [/]")
+                    .HeaderAlignment(Justify.Center)
+                    .Border(BoxBorder.Rounded)
+                    .BorderStyle(Style.Parse(Primary))
+                    .Padding(2, 0)));
+        }
+
+        public static void Note(string body) { Box("Note", body); }
+        public static void Success(string body) { Box("Success", body); }
+        public static void Error(string body) { Box("Error", body); }
+
+        /// <summary>A wide box for long text such as a story. Content is plain text.</summary>
+        public static void TextBox(string header, string content)
+        {
+            AnsiConsole.Write(
+                new Panel(new Markup(Markup.Escape(content ?? "")))
+                    .Header($"[bold {Accent}] {Markup.Escape(header)} [/]")
+                    .HeaderAlignment(Justify.Center)
+                    .Border(BoxBorder.Rounded)
+                    .BorderStyle(Style.Parse(Primary))
+                    .Padding(2, 1)
+                    .Expand());
+        }
+
+        // ---------- Tables ----------
+
+        private static readonly string[] HeaderColors = { "yellow", "cyan1", "springgreen1", "magenta", "deepskyblue1", "gold1" };
+
+        /// <summary>A rounded table with distinct bright colors for each column heading across all grades and views.</summary>
+        public static Table NewTable(params string[] columns)
+        {
+            var table = new Table().Border(TableBorder.Rounded).BorderColor(Style.Parse(Primary).Foreground);
+            for (int i = 0; i < columns.Length; i++)
+            {
+                string color = HeaderColors[i % HeaderColors.Length];
+                table.AddColumn(new TableColumn($"[bold {color}]{Markup.Escape(columns[i])}[/]"));
+            }
+            return table;
+        }
+
+        public static void ShowTable(Table table)
+        {
+            AnsiConsole.Write(Align.Center(table));
+            AnsiConsole.WriteLine();
+        }
+
+        // ---------- Menus ----------
+
+        /// <summary>Boxed menu. headerTitle is plain text; headerMarkup is Spectre markup. Returns the chosen index.</summary>
+        public static int Choose(string boxTitle, IList<string> items, string headerTitle = null, string headerMarkup = null)
+        {
+            return MenuBox.Show(boxTitle, items.ToArray(), null,
+                headerTitle == null ? null : Markup.Escape(headerTitle), headerMarkup);
+        }
+
+        /// <summary>Easy / Medium / Difficult / Back menu. Returns the tier, or null when the user picks the last (back) item.</summary>
+        public static string ChooseTier(string boxTitle, string headerTitle, string headerMarkup, string backLabel = "Back")
+        {
+            string[] items = { "Easy", "Medium", "Difficult", backLabel };
+            int pick = Choose(boxTitle, items, headerTitle, headerMarkup);
+            return pick >= 3 ? null : items[pick];
+        }
+
+        // ---------- Boxed typing field ----------
+
+        /// <summary>
+        /// Draws a card with one input field and lets the user type inside it.
+        /// Enter accepts, Backspace deletes. context is Spectre markup shown above the field.
+        /// Returns the typed text (trimmed). An empty answer is only accepted when allowEmpty is true.
+        /// </summary>
+        public static string Ask(string title, string label, string hint = null, string message = null,
+                          string context = null, int maxLength = 40, bool allowEmpty = false, bool clear = true)
+        {
+            var typed = new StringBuilder();
+            bool escaped = false;
+
+            if (clear) AnsiConsole.Clear();
+
+            IRenderable Build()
+            {
+                var all = new List<IRenderable>();
+
+                string head = $"[bold {Accent}]{Markup.Escape(title)}[/]";
+                all.Add(Align.Center(
+                    new Panel(Align.Center(new Markup(head)))
+                        .Border(BoxBorder.Rounded)
+                        .BorderStyle(Style.Parse(Primary))
+                        .Padding(3, 0)));
+
+
+                if (!string.IsNullOrEmpty(context))
+                {
+                    all.Add(new Markup(context));
+                    all.Add(new Markup(" "));
+                }
+
+                var card = new Panel(new Markup(Pill(typed.ToString(), label)))
+                    .Border(BoxBorder.Rounded)
+                    .BorderStyle(Style.Parse(Primary))
+                    .Padding(2, 1);
+                all.Add(Align.Center(card));
+
+                if (message != null)
+                    all.Add(Align.Center(new Markup($"[{Accent}]{message}[/]")));
+                else if (hint != null)
+                    all.Add(Align.Center(new Markup($"[grey]{Markup.Escape(hint)}[/]")));
+
+                all.Add(Align.Center(new Markup("[grey]Enter to confirm   |   Esc or B to go back[/]")));
+                return new Rows(all);
+            }
+
+            AnsiConsole.Live(Build()).AutoClear(false).Start(ctx =>
+            {
+                while (true)
+                {
+                    ctx.UpdateTarget(Build());
+                    ctx.Refresh();
+
+                    ConsoleKeyInfo key = Console.ReadKey(true);
+
+                    if (key.Key == ConsoleKey.Escape)
+                    {
+                        escaped = true;
+                        break;
+                    }
+                    else if (key.Key == ConsoleKey.Enter)
+                    {
+                        if (typed.Length > 0 || allowEmpty) break;
+                    }
+                    else if (key.Key == ConsoleKey.Backspace)
+                    {
+                        if (typed.Length > 0) typed.Length--;
+                    }
+                    else if (!char.IsControl(key.KeyChar) && typed.Length < maxLength)
+                    {
+                        typed.Append(key.KeyChar);
+                    }
+                }
+            });
+
+            if (escaped) return "B"; // Standardizes Escape to be treated like typing 'B' / back across UI helpers
+
+            return typed.ToString().Trim();
+        }
+
+        private static string Pill(string value, string label)
+        {
+            if (value.Length == 0)
+            {
+                return $"[black on {Accent}] ▌[/]" +
+                       $"[grey37 on {Accent}]{Markup.Escape(Fit(label, PillWidth - 1))} [/]";
+            }
+            return $"[black on {Accent}] {Markup.Escape(Fit(value + "▌", PillWidth))} [/]";
+        }
+
+        /// <summary>Pads to the width, or keeps the last characters when the text is too long.</summary>
+        private static string Fit(string text, int width)
+        {
+            return text.Length > width ? text.Substring(text.Length - width) : text.PadRight(width);
+        }
+
+        // ---------- Waiting ----------
+
+        /// <summary>Shows a small boxed hint and waits for Enter.</summary>
+        public static void Pause(string message = "Press Enter to continue...")
+        {
+            AnsiConsole.WriteLine();
+            AnsiConsole.Write(Align.Center(
+                new Panel(new Markup($"[{Accent}]{Markup.Escape((message ?? "").Trim())}[/]"))
+                    .Border(BoxBorder.Rounded)
+                    .BorderStyle(Style.Parse(Primary))
+                    .Padding(2, 0)));
+
+            while (Console.ReadKey(true).Key != ConsoleKey.Enter) { }
+        }
+    }
+}
+
+===== FILE: User.cs =====
+
+using System;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace StorybookSpellingApp
+{
+    /// <summary>
+    /// Abstract base class for all accounts (abstraction + inheritance).
+    /// Each role says what its Role is and which Portal (menu) it opens.
+    /// Passwords are stored as SHA-256 hashes.
+    /// </summary>
+    public abstract class User
+    {
+        public string Username { get; private set; }
+        public string PasswordHash { get; private set; }
+        public abstract string Role { get; }
+
+        // protected constructor: only derived classes can call it
+        protected User(string username, string passwordHash)
+        {
+            Username = username;
+            PasswordHash = passwordHash;
+        }
+
+        /// <summary>Each role creates its own menu (runtime polymorphism).</summary>
+        public abstract Portal CreatePortal();
+
+        public bool CheckPassword(string password)
+        {
+            return PasswordHash == HashPassword(password);
+        }
+
+        public virtual string ToFileLine()
+        {
+            return $"{Username}|{PasswordHash}|{Role}";
+        }
+
+        public static string HashPassword(string password)
+        {
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(password ?? ""));
+                return BitConverter.ToString(bytes).Replace("-", "");
+            }
+        }
+
+        public static bool TryParse(string line, out User result)
+        {
+            result = null;
+            if (string.IsNullOrWhiteSpace(line)) return false;
+
+            string[] parts = line.Split('|');
+            if (parts.Length < 3) return false;
+
+            string role = parts[2].Trim();
+
+            if (role.Equals("Teacher", StringComparison.OrdinalIgnoreCase))
+            {
+                int grade = 1;
+                if (parts.Length >= 4)
+                {
+                    if (parts[3].StartsWith("GradeLevel="))
+                        int.TryParse(parts[3].Substring("GradeLevel=".Length), out grade);
+                    else
+                        int.TryParse(parts[3], out grade);
+                }
+                result = new Teacher(parts[0], parts[1], grade);
+            }
+            else if (role.Equals("Parent", StringComparison.OrdinalIgnoreCase))
+            {
+                string linkedStudent = parts.Length > 3 ? parts[3] : "";
+                result = new Parent(parts[0], parts[1], linkedStudent);
+            }
+            else if (role.Equals("Student", StringComparison.OrdinalIgnoreCase))
+            {
+                int grade = 1;
+                string teacherName = "Unassigned";
+                string parentName = "";
+                string classCode = "";
+
+                for (int i = 3; i < parts.Length; i++)
+                {
+                    if (parts[i].StartsWith("GradeLevel="))
+                        int.TryParse(parts[i].Substring("GradeLevel=".Length), out grade);
+                    else if (parts[i].StartsWith("Teacher="))
+                        teacherName = parts[i].Substring("Teacher=".Length);
+                    else if (parts[i].StartsWith("Parent="))
+                        parentName = parts[i].Substring("Parent=".Length);
+                    else if (parts[i].StartsWith("Class="))
+                        classCode = parts[i].Substring("Class=".Length);
+                    else if (int.TryParse(parts[i], out int legacyGrade))
+                        grade = legacyGrade;
+                }
+
+                result = new Student(parts[0], parts[1], grade, teacherName, parentName, classCode);
+            }
+
+            return result != null;
+        }
+    }
+
+    public class Teacher : User
+    {
+        public override string Role { get { return "Teacher"; } }
+        public int GradeLevel { get; private set; }
+
+        public Teacher(string username, string passwordHash, int gradeLevel = 1) : base(username, passwordHash)
+        {
+            GradeLevel = gradeLevel;
+        }
+
+        public override Portal CreatePortal()
+        {
+            return new TeacherPortal((Teacher)this);
+        }
+
+        public override string ToFileLine()
+        {
+            return $"{Username}|{PasswordHash}|{Role}|GradeLevel={GradeLevel}";
+        }
+    }
+
+    /// <summary>A parent guides young students (grades 1-3) and registers their accounts.</summary>
+    public class Parent : User
+    {
+        public override string Role { get { return "Parent"; } }
+
+        /// <summary>Only used by older data files; new children store the parent's name instead.</summary>
+        public string LinkedStudent { get; private set; }
+
+        public Parent(string username, string passwordHash, string linkedStudent = "") : base(username, passwordHash)
+        {
+            LinkedStudent = linkedStudent ?? "";
+        }
+
+        public override Portal CreatePortal()
+        {
+            return new ParentPortal(this);
+        }
+
+        /// <summary>A parent can have many children.</summary>
+        public bool IsParentOf(Student student)
+        {
+            if (string.Equals(student.ParentName, Username, StringComparison.OrdinalIgnoreCase)) return true;
+            return LinkedStudent.Length > 0 &&
+                   string.Equals(student.Username, LinkedStudent, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public override string ToFileLine()
+        {
+            return LinkedStudent.Length == 0
+                ? base.ToFileLine()
+                : $"{Username}|{PasswordHash}|{Role}|{LinkedStudent}";
+        }
+    }
+
+    public class Student : User
+    {
+        public override string Role { get { return "Student"; } }
+        public int GradeLevel { get; private set; }
+        public string TeacherName { get; private set; }
+        public string ParentName { get; private set; }
+        public string ClassCode { get; private set; }
+
+        /// <summary>True once a teacher has added the student to a class.</summary>
+        public bool IsAssigned
+        {
+            get
+            {
+                return !string.IsNullOrWhiteSpace(TeacherName) &&
+                       !TeacherName.Equals("Unassigned", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public Student(string username, string passwordHash, int gradeLevel = 1,
+                       string teacherName = "Unassigned", string parentName = "",
+                       string classCode = "") : base(username, passwordHash)
+        {
+            GradeLevel = gradeLevel;
+            TeacherName = teacherName ?? "Unassigned";
+            ParentName = parentName ?? "";
+            ClassCode = classCode ?? "";
+        }
+
+        /// <summary>Puts the student in a teacher's class (or back to Unassigned with no code).</summary>
+        public void AssignTeacher(string teacherName, string classCode = "")
+        {
+            TeacherName = teacherName;
+            ClassCode = classCode ?? "";
+        }
+
+        /// <summary>Removes the link to a parent (used when the parent deletes their account but keeps the child).</summary>
+        public void UnlinkParent()
+        {
+            ParentName = "";
+        }
+
+
+
+
+        public override Portal CreatePortal()
+        {
+            return new StudentPortal(this);
+        }
+
+        public override string ToFileLine()
+        {
+            string line = $"{Username}|{PasswordHash}|{Role}|GradeLevel={GradeLevel}|Teacher={TeacherName}";
+            if (ParentName.Length > 0) line += $"|Parent={ParentName}";
+            if (ClassCode.Length > 0) line += $"|Class={ClassCode}";
+            return line;
+        }
+    }
+}
+
+===== FILE: VocabularyWord.cs =====
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace StorybookSpellingApp
+{
+    /// <summary>
+    /// One storybook word with its definition, grade level (1-3) and difficulty tier.
+    /// Encapsulation: all setters are private, so a word can only change through Update().
+    /// </summary>
+    public class VocabularyWord
+    {
+        public static readonly string[] Tiers = { "Easy", "Medium", "Difficult" };
+
+        public string Word { get; private set; }
+        public string Definition { get; private set; }
+        public int GradeLevel { get; private set; }
+        public string Difficulty { get; private set; }
+        public DateTime DateAdded { get; private set; }
+
+        public VocabularyWord(string word, string definition, int gradeLevel = 1, string difficulty = "Easy", DateTime? dateAdded = null)
+        {
+            Word = (word ?? "").Trim().ToUpperInvariant();
+            Definition = (definition ?? "").Trim();
+            GradeLevel = gradeLevel;
+            Difficulty = NormalizeTier(difficulty);
+            DateAdded = (dateAdded ?? DateTime.Now).Date;
+        }
+
+        /// <summary>File format: WORD|Definition|GradeLevel|Difficulty|DateAdded (yyyy-MM-dd)</summary>
+        public string ToFileLine()
+        {
+            return $"{Word}|{Definition}|{GradeLevel}|{Difficulty}|{DateAdded.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}";
+        }
+
+        public static bool TryParse(string line, out VocabularyWord result)
+        {
+            result = null;
+            if (string.IsNullOrWhiteSpace(line)) return false;
+
+            string[] parts = line.Split('|');
+            if (parts.Length < 2) return false;
+            if (string.IsNullOrWhiteSpace(parts[0]) || string.IsNullOrWhiteSpace(parts[1])) return false;
+
+            int grade = 1;
+            if (parts.Length >= 3) int.TryParse(parts[2], out grade);
+            if (grade < 1) grade = 1;
+
+            string difficulty = parts.Length >= 4 ? parts[3] : "Easy";
+
+            DateTime? added = null;
+            if (parts.Length >= 5 &&
+                DateTime.TryParseExact(parts[4].Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime d))
+            {
+                added = d;
+            }
+
+            result = new VocabularyWord(parts[0], parts[1], grade, difficulty, added);
+            return true;
+        }
+
+        // Method overloading: change the definition and tier only, or the word as well
+        public void Update(string newDefinition, string newDifficulty)
+        {
+            Definition = (newDefinition ?? "").Trim();
+            Difficulty = NormalizeTier(newDifficulty);
+        }
+
+        public void Update(string newWord, string newDefinition, string newDifficulty)
+        {
+            Word = (newWord ?? "").Trim().ToUpperInvariant();
+            Update(newDefinition, newDifficulty);
+        }
+
+        /// <summary>Returns "Easy", "Medium" or "Difficult" (anything else becomes "Easy").</summary>
+        public static string NormalizeTier(string tier)
+        {
+            foreach (string t in Tiers)
+            {
+                if (t.Equals((tier ?? "").Trim(), StringComparison.OrdinalIgnoreCase)) return t;
+            }
+            return "Easy";
+        }
+
+        public string GetGuidedHint()
+        {
+            if (Word.Length == 0) return "";
+            return $"Starts with '{Word[0]}' and has {Word.Length} letters.";
+        }
+
+        
+    }
+}
+
